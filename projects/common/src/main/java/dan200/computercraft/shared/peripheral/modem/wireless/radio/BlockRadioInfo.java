@@ -17,6 +17,15 @@ package dan200.computercraft.shared.peripheral.modem.wireless.radio;
 public record BlockRadioInfo(RadioMaterial material, float fill, boolean built) {
     public static final BlockRadioInfo AIR = new BlockRadioInfo(RadioMaterial.AIR, 0, false);
 
+    /** How much of a block with no collision (a plant, a torch) is filled: they're mostly air. */
+    public static final float NON_SOLID_FILL = 0.1f;
+
+    /**
+     * Plants with no collision (grass, flowers, crops, sugar cane), as the model takes what's between the canopy and the
+     * surface where only heights are known (see {@link TerrainView#canopyHeight}): mostly air, as they are loaded.
+     */
+    public static final BlockRadioInfo PLANTS = new BlockRadioInfo(RadioMaterial.VEGETATION, NON_SOLID_FILL, false);
+
     public BlockRadioInfo {
         if (fill < 0 || fill > 1) throw new IllegalArgumentException("fill must be between 0 and 1");
     }

@@ -105,8 +105,9 @@ final class DistantHorizonsHeightSource implements HeightSource {
         var minY = level.getMinY();
         var maxY = level.getMaxY();
         var isGround = Heightmap.Types.MOTION_BLOCKING_NO_LEAVES.isOpaque();
+        var isCanopy = Heightmap.Types.MOTION_BLOCKING.isOpaque();
         try {
-            return readSection(repo, wrapper, chunkX, chunkZ, known, data -> toHeights(data, minY, maxY, isGround));
+            return readSection(repo, wrapper, chunkX, chunkZ, known, data -> toHeights(data, minY, maxY, isGround, isCanopy));
         } catch (RuntimeException e) {
             // DH may have unloaded the level since we found it, so look for it again next time.
             levels.forget(level);
@@ -206,9 +207,29 @@ final class DistantHorizonsHeightSource implements HeightSource {
      * @return The heights, or {@code null} if DH doesn't have data for every column.
      */
     static @Nullable ChunkHeights toHeights(DhApiTerrainDataPoint[][][] data, int minY, int maxY, Predicate<BlockState> isGround) {
+        return toHeights(data, minY, maxY, isGround, state -> true);
+    }
+
+    /**
+     * Convert DH's data for a chunk into heights.
+     *
+     * @param data     The chunk's data, as returned by {@code getAllTerrainDataAtChunkPos}: a 16x16 grid of columns,
+     *                 each ordered from top to bottom.
+     * @param minY     The level's minimum Y position.
+     * @param maxY     The level's maximum Y position, inclusive.
+     * @param isGround Whether a block counts as ground, for blocks DH gives us a {@link BlockState} for.
+     * @param isCanopy Whether a block counts as canopy (leaves, or anything else which stops movement), for blocks DH
+     *                 gives us a {@link BlockState} for. Blocks above a column's first that does are plants (see
+     *                 {@link TerrainView#canopyHeight}); those DH gives us no state for are taken to be canopy.
+     * @return The heights, or {@code null} if DH doesn't have data for every column.
+     */
+    static @Nullable ChunkHeights toHeights(
+        DhApiTerrainDataPoint[][][] data, int minY, int maxY, Predicate<BlockState> isGround, Predicate<BlockState> isCanopy
+    ) {
         if (data.length < 16) return null;
 
         var ground = new short[256];
+        var canopy = new short[256];
         var surface = new short[256];
 
         for (var x = 0; x < 16; x++) {
@@ -221,26 +242,33 @@ final class DistantHorizonsHeightSource implements HeightSource {
                 if (column == null || column.length == 0) return null;
 
                 var offset = columnOffset(column, minY, maxY);
-                int surfaceY = TerrainView.UNKNOWN, groundY = minY;
+                int surfaceY = TerrainView.UNKNOWN, canopyY = TerrainView.UNKNOWN, groundY = minY;
                 for (var point : column) {
                     if (point == null || point.blockStateWrapper == null || point.blockStateWrapper.isAir()) continue;
 
                     var top = Math.clamp(offset + point.topYBlockPos, minY, maxY + 1);
                     if (surfaceY == TerrainView.UNKNOWN) surfaceY = top;
 
-                    var state = point.blockStateWrapper.getWrappedMcObject();
-                    if (state instanceof BlockState blockState ? isGround.test(blockState) : point.blockStateWrapper.isSolid()) {
+                    var blockState = point.blockStateWrapper.getWrappedMcObject() instanceof BlockState s ? s : null;
+                    if (canopyY == TerrainView.UNKNOWN && (blockState == null || isCanopy.test(blockState))) canopyY = top;
+                    if (blockState != null ? isGround.test(blockState) : point.blockStateWrapper.isSolid()) {
                         groundY = top;
                         break;
                     }
                 }
 
-                ground[x + z * 16] = (short) groundY;
-                surface[x + z * 16] = (short) Math.max(groundY, surfaceY == TerrainView.UNKNOWN ? groundY : surfaceY);
+                var i = x + z * 16;
+                ground[i] = (short) groundY;
+                surface[i] = (short) Math.max(groundY, surfaceY == TerrainView.UNKNOWN ? groundY : surfaceY);
+                // No canopy above the ground: whatever is there is plants.
+                canopy[i] = (short) (canopyY == TerrainView.UNKNOWN ? groundY : canopyY);
             }
         }
 
-        return new ChunkHeights(ground, surface, ChunkHeights.Source.DISTANT_HORIZONS, System.currentTimeMillis());
+        return new ChunkHeights(
+            ground, surface, ChunkHeights.plants(ground, canopy, surface), ChunkHeights.Source.DISTANT_HORIZONS,
+            System.currentTimeMillis()
+        );
     }
 
     /**

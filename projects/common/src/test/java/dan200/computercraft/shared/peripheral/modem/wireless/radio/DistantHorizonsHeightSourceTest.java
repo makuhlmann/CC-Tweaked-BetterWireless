@@ -13,8 +13,13 @@ import com.seibel.distanthorizons.api.interfaces.world.IDhApiLevelWrapper;
 import com.seibel.distanthorizons.api.interfaces.world.IDhApiWorldProxy;
 import com.seibel.distanthorizons.api.objects.DhApiResult;
 import com.seibel.distanthorizons.api.objects.data.DhApiTerrainDataPoint;
+import dan200.computercraft.test.shared.WithMinecraft;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LeavesBlock;
+import net.minecraft.world.level.block.state.BlockState;
 import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Proxy;
@@ -31,6 +36,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -82,6 +88,39 @@ public class DistantHorizonsHeightSourceTest {
 
         assertEquals(141, heights.ground(0, 0));
         assertEquals(160, heights.surface(0, 0));
+    }
+
+    /** DH's real blocks, which need Minecraft. */
+    @Nested
+    @WithMinecraft
+    class RealBlocks {
+        @Test
+        public void tellsPlantsFromLeaves() {
+            // As the heightmaps have them (MOTION_BLOCKING_NO_LEAVES and MOTION_BLOCKING), whose own predicates need
+            // block caches (and tags) the test bootstrap doesn't build.
+            Predicate<BlockState> isGround = state -> state.is(Blocks.GRASS_BLOCK);
+            Predicate<BlockState> isCanopy = state -> isGround.test(state) || state.getBlock() instanceof LeavesBlock;
+            var meadow = DistantHorizonsHeightSource.toHeights(grid(new DhApiTerrainDataPoint[]{
+                point(AIR, 66, MAX_Y + 1),
+                point(new Real(Blocks.TALL_GRASS.defaultBlockState()), 64, 66),
+                point(new Real(Blocks.GRASS_BLOCK.defaultBlockState()), MIN_Y, 64),
+            }), MIN_Y, MAX_Y, isGround, isCanopy);
+            assertNotNull(meadow);
+            assertEquals(64, meadow.ground(0, 0));
+            assertEquals(64, meadow.canopy(0, 0), "Tall grass is plants");
+            assertEquals(66, meadow.surface(0, 0));
+
+            var forest = DistantHorizonsHeightSource.toHeights(grid(new DhApiTerrainDataPoint[]{
+                point(AIR, 75, MAX_Y + 1),
+                point(new Real(Blocks.OAK_LEAVES.defaultBlockState()), 70, 75),
+                point(AIR, 64, 70),
+                point(new Real(Blocks.GRASS_BLOCK.defaultBlockState()), MIN_Y, 64),
+            }), MIN_Y, MAX_Y, isGround, isCanopy);
+            assertNotNull(forest);
+            assertEquals(64, forest.ground(0, 0));
+            assertEquals(75, forest.canopy(0, 0), "Leaves are canopy");
+            assertEquals(75, forest.surface(0, 0));
+        }
     }
 
     @Test
@@ -406,8 +445,50 @@ public class DistantHorizonsHeightSourceTest {
         return data;
     }
 
-    private static DhApiTerrainDataPoint point(Block block, int bottom, int top) {
+    private static DhApiTerrainDataPoint point(IDhApiBlockStateWrapper block, int bottom, int top) {
         return DhApiTerrainDataPoint.create((byte) 0, 0, 15, bottom, top, block, Biome.INSTANCE);
+    }
+
+    /**
+     * A real block, as DH gives it for the levels it has.
+     *
+     * @param state The block.
+     */
+    private record Real(BlockState state) implements IDhApiBlockStateWrapper {
+        @Override
+        public boolean isAir() {
+            return state.isAir();
+        }
+
+        @Override
+        public boolean isSolid() {
+            return state.isSolid();
+        }
+
+        @Override
+        public boolean isLiquid() {
+            return !state.getFluidState().isEmpty();
+        }
+
+        @Override
+        public int getOpacity() {
+            return isSolid() ? 15 : 0;
+        }
+
+        @Override
+        public String getSerialString() {
+            return state.toString();
+        }
+
+        @Override
+        public byte getMaterialId() {
+            return 0;
+        }
+
+        @Override
+        public Object getWrappedMcObject() {
+            return state;
+        }
     }
 
     private record Block(boolean isAir, boolean isSolid) implements IDhApiBlockStateWrapper {

@@ -114,7 +114,8 @@ On top of that, the signal takes the better of two paths:
 - **Through**: straight through whatever is in the way. We walk every block along the ray with an exact voxel
   traversal (Amanatides & Woo, not Bresenham, so no voxels are skipped and no diagonal correction is needed) and sum
   each block's attenuation × path length × fill fraction. Where a chunk isn't loaded we only have heightmaps, so the
-  ray is classified as underground (rock), in vegetation (between the ground and surface heightmaps), or in the open.
+  ray is classified as underground (rock), in leaves (between the ground and canopy heightmaps), among plants
+  (between the canopy and surface heightmaps: grass, crops, mostly air), or in the open.
   An earlier version only walked real blocks within `block_radius` of each antenna and used heightmaps for the whole
   middle of the link, even through loaded chunks. A heightmap can't see a tunnel, so a straight 3×5 tunnel cut out
   at 134 blocks: past 2 × 64 blocks, the middle was assumed to be rock, at 7.4dB a block on the low band.
@@ -359,12 +360,16 @@ The rule is: **nothing reads the world off the server thread, and nothing ever l
 
 The receiver set only contains modems in loaded chunks, so the chunk at each end of a link is always loaded. The rest
 of the link may not be: the middle of a long link, and the blocks round an end beyond the chunks which keep it loaded
-(see the limitations). There the model has only two heights per column: the ground (`MOTION_BLOCKING_NO_LEAVES`) and
-the surface (`WORLD_SURFACE`), and a block below the ground counts as rock, one between the two as vegetation, and one
-above both as air. The heights come from, in order:
+(see the limitations). There the model has three heights per column: the ground (`MOTION_BLOCKING_NO_LEAVES`), the
+canopy (`MOTION_BLOCKING`, which counts leaves but not plants that don't stop movement) and the surface
+(`WORLD_SURFACE`). A block below the ground counts as rock, one up to the canopy as leaves, one up to the surface as
+plants (grass, flowers, crops, sugar cane: vegetation a tenth full, as such blocks are when loaded), and one above all
+three as air. Before the canopy was read, plants counted as leaves: a field of grass a block or two deep cost a ray
+grazing it ten times what it does loaded. Sources without the canopy take everything above the ground to be leaves.
+The heights come from, in order:
 
 1. **Loaded chunks**, read live.
-2. **Snapshots taken when a chunk unloads** (1KiB per chunk; these and the heights looked up below share an LRU of
+2. **Snapshots taken when a chunk unloads** (1KiB per chunk, a quarter more with plants; these and the heights looked up below share an LRU of
    `height_cache_chunks` chunks per level, 262,144 by default, which is about 256MiB when full).
 3. **Heightmaps on disk**, read with `ChunkScanAccess` (the mechanism vanilla uses to check structures in unloaded
    chunks). This reads only the `Status` and `Heightmaps` NBT fields, asynchronously on the chunk IO thread, and never
@@ -393,8 +398,8 @@ space strength, as the hill's heights were forgotten and fetched again. Now:
 DH's API (`DhApi.Delayed.terrainRepo`, API 7.1) works on dedicated servers: the implementation accepts any loaded
 `IDhLevel`, including `DhServerLevel`, and server-side DH keeps full LOD data for every column it has generated. We map
 a `ServerLevel` to DH's wrapper by matching `getWrappedMcObject()`, then read a chunk at block resolution with
-`getAllTerrainDataAtChunkPos`. Columns are ordered top to bottom, so the first non-air point gives the surface and the
-first ground-like point the ground.
+`getAllTerrainDataAtChunkPos`. Columns are ordered top to bottom, so the first non-air point gives the surface, the
+first that stops movement (leaves too) the canopy, and the first ground-like point the ground.
 
 **We read a whole section at a time, and keep none of DH's data.** To read any column, DH loads its full detail section
 from its database: 64×64 columns (4×4 chunks), about 1MiB, kept in the cache passed in. A link crosses only a few

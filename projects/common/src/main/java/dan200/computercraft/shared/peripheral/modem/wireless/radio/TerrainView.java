@@ -42,6 +42,23 @@ public interface TerrainView {
     int surfaceHeight(int x, int z);
 
     /**
+     * The height of the canopy in a column: the first free Y position above every block which stops movement, leaves
+     * included. This is the {@code MOTION_BLOCKING} heightmap. Where only heights are known, the model takes what's
+     * between the {@linkplain #groundHeight ground} and the canopy to be leaves, and what's between the canopy and the
+     * {@linkplain #surfaceHeight surface} to be plants with no collision (grass, flowers, crops, sugar cane), which are
+     * mostly air, as such blocks are when they're loaded.
+     * <p>
+     * By default this is the surface: everything above the ground is taken to be leaves.
+     *
+     * @param x The block X coordinate.
+     * @param z The block Z coordinate.
+     * @return The canopy height, or {@link #UNKNOWN}.
+     */
+    default int canopyHeight(int x, int z) {
+        return surfaceHeight(x, z);
+    }
+
+    /**
      * Get the radio properties of a block.
      *
      * @param x The block X coordinate.

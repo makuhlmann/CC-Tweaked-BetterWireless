@@ -35,9 +35,6 @@ public final class BlockRadioProperties {
     private static final IdentityHashMap<SoundType, RadioMaterial> SOUND_MATERIALS = new IdentityHashMap<>();
     private static final Map<BlockState, BlockRadioInfo> CACHE = new ConcurrentHashMap<>();
 
-    /** Plants and other blocks with no collision are mostly air. */
-    private static final float NON_SOLID_FILL = 0.1f;
-
     /** Tags of rock as the world generates it. */
     private static final List<TagKey<Block>> NATURAL_ROCK_TAGS = List.of(
         BlockTags.BASE_STONE_OVERWORLD, BlockTags.BASE_STONE_NETHER, BlockTags.STONE_ORE_REPLACEABLES,
@@ -165,7 +162,8 @@ public final class BlockRadioProperties {
             fill = 1;
         }
         var solid = fill > 0;
-        fill = solid ? Math.min(1, fill) : NON_SOLID_FILL;
+        // Plants and other blocks with no collision are mostly air.
+        fill = solid ? Math.min(1, fill) : BlockRadioInfo.NON_SOLID_FILL;
 
         var material = SOUND_MATERIALS.get(state.getSoundType());
         if (material == null) {

@@ -23,7 +23,8 @@ import java.util.List;
  *     <li>
  *         <strong>Through</strong>: the loss of the signal travelling in a straight line through whatever is in the
  *         way. We walk every block along the ray and use its material's attenuation. In chunks which aren't loaded we
- *         only have heightmaps, so we classify the ray as being underground, in vegetation, or in the open air.
+ *         only have heightmaps, so we classify the ray as being underground, in leaves, among plants (grass, crops:
+ *         mostly air), or in the open air.
  *     </li>
  *     <li>
  *         <strong>Over</strong>: the loss of the signal leaving any enclosure around each antenna (walls, a cave),
@@ -65,6 +66,9 @@ public final class PropagationModel {
      */
     private static final RadioMaterial TERRAIN = RadioMaterial.ROCK;
 
+    private static final BlockRadioInfo TERRAIN_BLOCK = BlockRadioInfo.full(TERRAIN);
+    private static final BlockRadioInfo LEAVES = BlockRadioInfo.full(RadioMaterial.VEGETATION);
+
     /**
      * How thick we take a world's ceiling to be, in blocks, when we only have heightmaps: the Nether's is bedrock mixed
      * with netherrack, five blocks deep.
@@ -88,6 +92,41 @@ public final class PropagationModel {
     private static final int MAX_WALL_EXTENT = 16;
 
     private PropagationModel() {
+    }
+
+    /**
+     * What a block is most likely made of where only its column's heights are known: rock below the ground, leaves up
+     * to the canopy, plants with no collision (mostly air) up to the surface, and air above.
+     *
+     * @param y      The block's Y position.
+     * @param ground The column's {@linkplain TerrainView#groundHeight ground} height.
+     * @param canopy Its {@linkplain TerrainView#canopyHeight canopy} height.
+     * @param surface Its {@linkplain TerrainView#surfaceHeight surface} height.
+     * @return The block's likely properties.
+     */
+    static BlockRadioInfo guessBlock(int y, double ground, double canopy, double surface) {
+        if (y < ground) return TERRAIN_BLOCK;
+        if (y < canopy) return LEAVES;
+        if (y < surface) return BlockRadioInfo.PLANTS;
+        return BlockRadioInfo.AIR;
+    }
+
+    /**
+     * What a block is most likely made of, from its column's heights (see {@link #guessBlock(int, double, double,
+     * double)}), where they're known.
+     *
+     * @param terrain The terrain.
+     * @param x       The block's X position.
+     * @param y       The block's Y position.
+     * @param z       The block's Z position.
+     * @return The block's likely properties, or {@code null} if its column's ground or surface height isn't known.
+     */
+    private static @Nullable BlockRadioInfo guessBlock(TerrainView terrain, int x, int y, int z) {
+        var ground = terrain.groundHeight(x, z);
+        var surface = terrain.surfaceHeight(x, z);
+        if (ground == TerrainView.UNKNOWN || surface == TerrainView.UNKNOWN) return null;
+        var canopy = terrain.canopyHeight(x, z);
+        return guessBlock(y, ground, canopy == TerrainView.UNKNOWN ? surface : Math.min(canopy, surface), surface);
     }
 
     @FunctionalInterface
@@ -794,8 +833,9 @@ public final class PropagationModel {
      * Walks the blocks in the middle of a link, between the sections walked from each antenna.
      * <p>
      * Where the chunk is loaded, this uses the real blocks, so tunnels, buildings and caves work however long the link
-     * is. Elsewhere we only have heightmaps, so we guess: anything below the ground is rock, and anything between the
-     * ground and the surface is vegetation. Where we don't even have heightmaps, we use the (interpolated) profile.
+     * is. Elsewhere we only have heightmaps, so we guess (see {@link PropagationModel#guessBlock}): anything below the
+     * ground is rock, anything up to the canopy leaves, and anything above that up to the surface plants. Where we don't
+     * even have heightmaps, we use the (interpolated) profile, taking all that's above the ground to be leaves.
      */
     private static final class MiddleWalk implements VoxelRay.Visitor, VoxelRay.Skipper {
         private final TerrainView terrain;
@@ -866,8 +906,9 @@ public final class PropagationModel {
             } else {
                 fill = cavern == null ? Double.NaN : cavern.guess(y, terrain.groundHeight(x, z));
                 if (Double.isNaN(fill)) {
-                    material = guessMaterial(x, y, z, (enter + exit) / 2);
-                    fill = 1;
+                    var guess = guessBlock(x, y, z, (enter + exit) / 2);
+                    material = guess.material();
+                    fill = guess.fill();
                 } else {
                     material = TERRAIN;
                 }
@@ -880,7 +921,7 @@ public final class PropagationModel {
         }
 
         // Whether a block is air, as the rest of visit would find: above the top of a chunk whose heights are known, or,
-        // in a chunk with none, above the profile's heights, as guessMaterial would go by. Loaded chunks aren't skipped.
+        // in a chunk with none, above the profile's heights, as guessBlock would go by. Loaded chunks aren't skipped.
         private boolean openSky(int x, int y, int z, double enter, double exit) {
             var cx = x >> 4;
             var cz = z >> 4;
@@ -923,17 +964,12 @@ public final class PropagationModel {
             return Math.clamp(Math.round((start + distance * scale) * (ground.length - 1)), 0, ground.length - 1);
         }
 
-        private RadioMaterial guessMaterial(int x, int y, int z, double distance) {
-            var groundY = terrain.groundHeight(x, z);
-            var surfaceY = terrain.surfaceHeight(x, z);
-            if (groundY != TerrainView.UNKNOWN && surfaceY != TerrainView.UNKNOWN) return classify(y, groundY, surfaceY);
+        private BlockRadioInfo guessBlock(int x, int y, int z, double distance) {
+            var known = PropagationModel.guessBlock(terrain, x, y, z);
+            if (known != null) return known;
 
             var sample = profileSample(distance);
-            return classify(y, ground[sample], surface[sample]);
-        }
-
-        private static RadioMaterial classify(int y, double ground, double surface) {
-            return y < ground ? TERRAIN : y < surface ? RadioMaterial.VEGETATION : RadioMaterial.AIR;
+            return PropagationModel.guessBlock(y, ground[sample], surface[sample], surface[sample]);
         }
     }
 
@@ -1022,8 +1058,9 @@ public final class PropagationModel {
                 } else {
                     fill = cavern == null ? Double.NaN : cavern.guess(y, terrain.groundHeight(x, z));
                     if (Double.isNaN(fill)) {
-                        material = guessMaterial(x, y, z);
-                        fill = 1;
+                        var guess = guessBlock(x, y, z);
+                        material = guess.material();
+                        fill = guess.fill();
                     } else {
                         material = TERRAIN;
                     }
@@ -1049,12 +1086,15 @@ public final class PropagationModel {
             return true;
         }
 
-        private RadioMaterial guessMaterial(int x, int y, int z) {
+        private BlockRadioInfo guessBlock(int x, int y, int z) {
+            var known = PropagationModel.guessBlock(terrain, x, y, z);
+            if (known != null) return known;
+            // Only one of the heights is known: below the ground is rock, below the surface leaves.
             var ground = terrain.groundHeight(x, z);
-            if (ground != TerrainView.UNKNOWN && y < ground) return TERRAIN;
+            if (ground != TerrainView.UNKNOWN && y < ground) return TERRAIN_BLOCK;
             var surface = terrain.surfaceHeight(x, z);
-            if (surface != TerrainView.UNKNOWN && y < surface) return RadioMaterial.VEGETATION;
-            return RadioMaterial.AIR;
+            if (surface != TerrainView.UNKNOWN && y < surface) return LEAVES;
+            return BlockRadioInfo.AIR;
         }
     }
 }

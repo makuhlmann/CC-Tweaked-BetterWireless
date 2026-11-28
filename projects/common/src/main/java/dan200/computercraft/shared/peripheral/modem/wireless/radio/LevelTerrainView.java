@@ -86,6 +86,15 @@ final class LevelTerrainView implements TerrainView {
     }
 
     @Override
+    public int canopyHeight(int x, int z) {
+        select(x, z);
+        var chunk = lastChunk;
+        if (chunk != null) return chunk.getHeight(Heightmap.Types.MOTION_BLOCKING, x & 15, z & 15) + 1;
+        var heights = lastHeights;
+        return heights == null ? UNKNOWN : heights.canopy(x, z);
+    }
+
+    @Override
     public int chunkTop(int chunkX, int chunkZ) {
         select(chunkX << 4, chunkZ << 4);
         // Loaded chunks are few, near the ends of a link, and their real blocks are walked.

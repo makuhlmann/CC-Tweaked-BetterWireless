@@ -91,6 +91,24 @@ public class PropagationModelTest {
     }
 
     @Test
+    public void plantsCostATenthOfLeaves() {
+        // Unloaded chunks with three blocks above the ground of leaves, or of plants (grass, crops), which the link
+        // runs through all the way.
+        var leaves = new FakeTerrain((x, z) -> GROUND);
+        leaves.surface = (x, z) -> GROUND + 3;
+        leaves.loaded = (x, z) -> false;
+        var plants = new FakeTerrain((x, z) -> GROUND);
+        plants.surface = (x, z) -> GROUND + 3;
+        plants.canopy = (x, z) -> GROUND;
+        plants.loaded = (x, z) -> false;
+
+        var throughLeaves = evaluate(leaves, 0, 0, 200, UHF).through();
+        var throughPlants = evaluate(plants, 0, 0, 200, UHF).through();
+        assertTrue(throughLeaves > 50, "200 blocks of leaves should cost a lot: " + throughLeaves);
+        assertEquals(throughLeaves * BlockRadioInfo.NON_SOLID_FILL, throughPlants, 0.01 * throughLeaves);
+    }
+
+    @Test
     public void buriedAntennaIsCutOff() {
         // The transmitter sits 30 blocks underground; everything in that column above it is rock.
         var terrain = new FakeTerrain((x, z) -> GROUND);
@@ -621,6 +639,8 @@ public class PropagationModelTest {
         BlockLookup solid = (x, y, z) -> null;
         ColumnTest loaded = (x, z) -> true;
         int ceiling = UNKNOWN;
+        /** The surface, if not the ground; and the canopy, if not the surface. */
+        @Nullable IntBinaryOperator surface, canopy;
 
         FakeTerrain(IntBinaryOperator height) {
             this.height = height;
@@ -633,7 +653,14 @@ public class PropagationModelTest {
 
         @Override
         public int surfaceHeight(int x, int z) {
-            return height.applyAsInt(x, z);
+            var surface = this.surface;
+            return surface == null ? height.applyAsInt(x, z) : surface.applyAsInt(x, z);
+        }
+
+        @Override
+        public int canopyHeight(int x, int z) {
+            var canopy = this.canopy;
+            return canopy == null ? surfaceHeight(x, z) : canopy.applyAsInt(x, z);
         }
 
         @Override

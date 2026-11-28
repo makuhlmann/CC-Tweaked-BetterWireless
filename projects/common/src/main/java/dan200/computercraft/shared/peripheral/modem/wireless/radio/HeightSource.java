@@ -80,7 +80,9 @@ public interface HeightSource {
             if (heightmaps == null) return null;
             var ground = heightmaps.getLongArray(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES.getSerializationKey()).orElse(null);
             var surface = heightmaps.getLongArray(Heightmap.Types.WORLD_SURFACE.getSerializationKey()).orElse(null);
-            return ground == null || surface == null ? null : ChunkHeights.decode(ground, surface, minY, height);
+            // Leaves stop movement and plants (grass, crops) don't: what's above this but below the surface is plants.
+            var canopy = heightmaps.getLongArray(Heightmap.Types.MOTION_BLOCKING.getSerializationKey()).orElse(null);
+            return ground == null || surface == null ? null : ChunkHeights.decode(ground, canopy, surface, minY, height);
         }).exceptionally(e -> null);
     };
 
