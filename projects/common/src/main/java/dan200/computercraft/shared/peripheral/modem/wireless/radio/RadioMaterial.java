@@ -66,7 +66,7 @@ public enum RadioMaterial {
 
     /**
      * Each material's least attenuation at any frequency the model works at, in dB per metre. A link which loses more
-     * than its budget at these attenuations is lost at every frequency.
+     * than its budget at these attenuations is lost at every frequency. Leaves' is 0: their total is capped.
      */
     private static final double[] LEAST = leastAttenuation();
 
@@ -199,6 +199,9 @@ public enum RadioMaterial {
             }
         }
         for (var i = 0; i < COUNT; i++) least[i] *= 0.9;
+        // However many leaves a path passes through, they cost at most a few dB at the lowest frequency (see
+        // LinkPath#vegetationLoss), so they alone never lose a link: a walk mustn't give up on them.
+        least[VEGETATION.ordinal()] = 0;
         return least;
     }
 }

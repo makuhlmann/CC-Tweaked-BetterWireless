@@ -23,8 +23,10 @@ import java.util.List;
  *     <li>
  *         <strong>Through</strong>: the loss of the signal travelling in a straight line through whatever is in the
  *         way. We walk every block along the ray and use its material's attenuation. In chunks which aren't loaded we
- *         only have heightmaps, so we classify the ray as being underground, in leaves, among plants (grass, crops:
- *         mostly air), or in the open air.
+ *         only have heightmaps, so we classify the ray as being underground, in a tree's crown (leaves at its top,
+ *         mostly air further down), among plants (grass, crops: mostly air), or in the open air. However many leaves
+ *         the ray passes through, they cost at most what ITU-R P.833 measured for a terminal within woodland (see
+ *         {@link LinkPath#vegetationLoss}).
  *     </li>
  *     <li>
  *         <strong>Over</strong>: the loss of the signal leaving any enclosure around each antenna (walls, a cave),
@@ -95,8 +97,9 @@ public final class PropagationModel {
     }
 
     /**
-     * What a block is most likely made of where only its column's heights are known: rock below the ground, leaves up
-     * to the canopy, plants with no collision (mostly air) up to the surface, and air above.
+     * What a block is most likely made of where only its column's heights are known: rock below the ground, a tree's
+     * crown up to the canopy (all leaves at its top, mostly air further down: see {@link BlockRadioInfo#crown}), plants
+     * with no collision (mostly air) up to the surface, and air above.
      *
      * @param y      The block's Y position.
      * @param ground The column's {@linkplain TerrainView#groundHeight ground} height.
@@ -106,7 +109,7 @@ public final class PropagationModel {
      */
     static BlockRadioInfo guessBlock(int y, double ground, double canopy, double surface) {
         if (y < ground) return TERRAIN_BLOCK;
-        if (y < canopy) return LEAVES;
+        if (y < canopy) return BlockRadioInfo.crown((int) Math.ceil(canopy) - 1 - y);
         if (y < surface) return BlockRadioInfo.PLANTS;
         return BlockRadioInfo.AIR;
     }
@@ -834,8 +837,8 @@ public final class PropagationModel {
      * <p>
      * Where the chunk is loaded, this uses the real blocks, so tunnels, buildings and caves work however long the link
      * is. Elsewhere we only have heightmaps, so we guess (see {@link PropagationModel#guessBlock}): anything below the
-     * ground is rock, anything up to the canopy leaves, and anything above that up to the surface plants. Where we don't
-     * even have heightmaps, we use the (interpolated) profile, taking all that's above the ground to be leaves.
+     * ground is rock, anything up to the canopy a tree's crown, and anything above that up to the surface plants. Where
+     * we don't even have heightmaps, we use the (interpolated) profile, taking all that's above the ground to be crowns.
      */
     private static final class MiddleWalk implements VoxelRay.Visitor, VoxelRay.Skipper {
         private final TerrainView terrain;

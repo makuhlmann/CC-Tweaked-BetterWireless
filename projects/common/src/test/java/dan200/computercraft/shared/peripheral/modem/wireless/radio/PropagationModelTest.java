@@ -92,20 +92,60 @@ public class PropagationModelTest {
 
     @Test
     public void plantsCostATenthOfLeaves() {
-        // Unloaded chunks with three blocks above the ground of leaves, or of plants (grass, crops), which the link
-        // runs through all the way.
+        // Unloaded chunks with a canopy's top block of leaves, or plants (grass, crops), one block above the ground,
+        // which the link runs through all the way.
         var leaves = new FakeTerrain((x, z) -> GROUND);
-        leaves.surface = (x, z) -> GROUND + 3;
+        leaves.surface = (x, z) -> GROUND + 2;
         leaves.loaded = (x, z) -> false;
         var plants = new FakeTerrain((x, z) -> GROUND);
-        plants.surface = (x, z) -> GROUND + 3;
+        plants.surface = (x, z) -> GROUND + 2;
         plants.canopy = (x, z) -> GROUND;
         plants.loaded = (x, z) -> false;
 
         var throughLeaves = evaluate(leaves, 0, 0, 200, UHF).through();
         var throughPlants = evaluate(plants, 0, 0, 200, UHF).through();
-        assertTrue(throughLeaves > 50, "200 blocks of leaves should cost a lot: " + throughLeaves);
-        assertEquals(throughLeaves * BlockRadioInfo.NON_SOLID_FILL, throughPlants, 0.01 * throughLeaves);
+        // Leaves' loss is capped (LinkPath#vegetationLoss): compare what they'd cost uncapped.
+        var most = LinkPath.maxVegetationLoss(UHF);
+        var uncapped = -most * Math.log(1 - throughLeaves / most);
+        assertTrue(uncapped > 50, "200 blocks of leaves should cost a lot: " + uncapped);
+        assertEquals(LinkPath.vegetationLoss(uncapped * BlockRadioInfo.NON_SOLID_FILL, UHF), throughPlants, 0.01 * throughLeaves);
+    }
+
+    @Test
+    public void crownsAreMostlyAirBelowTheirTop() {
+        // Where only heights are known: leaves at a canopy's top, thinning to a fifth four blocks down.
+        assertEquals(1, PropagationModel.guessBlock(71, GROUND, 72, 72).fill(), 1e-6);
+        assertEquals(0.9, PropagationModel.guessBlock(70, GROUND, 72, 72).fill(), 1e-6);
+        assertEquals(0.2, PropagationModel.guessBlock(GROUND, GROUND, 72, 72).fill(), 1e-6);
+        assertEquals(RadioMaterial.VEGETATION, PropagationModel.guessBlock(GROUND, GROUND, 72, 72).material());
+        assertEquals(RadioMaterial.ROCK, PropagationModel.guessBlock(GROUND - 1, GROUND, 72, 72).material());
+        assertEquals(BlockRadioInfo.AIR, PropagationModel.guessBlock(72, GROUND, 72, 72));
+
+        // So a link a block above the ground of a forest 8 blocks tall goes mostly between the trunks.
+        var forest = new FakeTerrain((x, z) -> GROUND);
+        forest.surface = (x, z) -> GROUND + 8;
+        forest.loaded = (x, z) -> false;
+        var low = evaluate(forest, 0, 0, 100, UHF).through();
+        var high = PropagationModel.evaluate(0.5, GROUND + 7.5, 0.5, 100.5, GROUND + 7.5, 0.5, UHF, BUDGET + 200, ENV, forest).through();
+        assertTrue(low < 0.5 * high, "Beneath the crowns (" + low + ") should cost far less than through their tops (" + high + ")");
+    }
+
+    @Test
+    public void leavesCostAtMostWhatP833Measured() {
+        // A forest's top block of leaves, all the way along links of 20 and 2000 blocks.
+        var forest = new FakeTerrain((x, z) -> GROUND);
+        forest.surface = (x, z) -> GROUND + 2;
+        forest.loaded = (x, z) -> false;
+        var most = LinkPath.maxVegetationLoss(UHF);
+        var leaves = RadioMaterial.VEGETATION.attenuation(UHF);
+
+        var near = evaluate(forest, 0, 0, 20, UHF).through();
+        assertEquals(LinkPath.vegetationLoss(18 * leaves, UHF), near, 0.05 * near, "A short stretch costs about its attenuation");
+        assertTrue(near > 0.8 * 18 * leaves, "A short stretch costs about its attenuation: " + near);
+
+        var far = evaluate(forest, 0, 0, 2000, UHF).through();
+        assertTrue(far <= most + 1e-9, "Leaves cost at most " + most + ": " + far);
+        assertTrue(far > 0.99 * most, "A long stretch costs nearly the most: " + far);
     }
 
     @Test

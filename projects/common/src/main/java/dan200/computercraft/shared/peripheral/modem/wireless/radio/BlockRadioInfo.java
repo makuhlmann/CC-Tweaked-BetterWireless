@@ -26,6 +26,29 @@ public record BlockRadioInfo(RadioMaterial material, float fill, boolean built) 
      */
     public static final BlockRadioInfo PLANTS = new BlockRadioInfo(RadioMaterial.VEGETATION, NON_SOLID_FILL, false);
 
+    /**
+     * Leaves by depth below a canopy's top, where only heights are known (see {@link #crown}): measured in the forests
+     * of a Tellus server (vanilla trees), whose canopy columns are all leaves in their top block, 91% in the next, then
+     * 51%, 37%, and about 20% from four down, the rest being air between the trunks (and a little wood).
+     */
+    private static final BlockRadioInfo[] CROWN = {
+        new BlockRadioInfo(RadioMaterial.VEGETATION, 1), new BlockRadioInfo(RadioMaterial.VEGETATION, 0.9f),
+        new BlockRadioInfo(RadioMaterial.VEGETATION, 0.5f), new BlockRadioInfo(RadioMaterial.VEGETATION, 0.35f),
+        new BlockRadioInfo(RadioMaterial.VEGETATION, 0.2f),
+    };
+
+    /**
+     * A block of canopy, as the model takes one where only heights are known (between the ground and the canopy, see
+     * {@link TerrainView#canopyHeight}): a tree's crown is leaves at the top and mostly air beneath, so the deeper below
+     * the canopy's top, the less full of leaves. A ray grazing a forest a few blocks up passes mostly between trunks.
+     *
+     * @param depth How far below the canopy's top block the block is: 0 for that block.
+     * @return The block's properties.
+     */
+    public static BlockRadioInfo crown(int depth) {
+        return CROWN[Math.clamp(depth, 0, CROWN.length - 1)];
+    }
+
     public BlockRadioInfo {
         if (fill < 0 || fill > 1) throw new IllegalArgumentException("fill must be between 0 and 1");
     }

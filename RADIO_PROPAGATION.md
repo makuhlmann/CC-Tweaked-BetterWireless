@@ -114,8 +114,9 @@ On top of that, the signal takes the better of two paths:
 - **Through**: straight through whatever is in the way. We walk every block along the ray with an exact voxel
   traversal (Amanatides & Woo, not Bresenham, so no voxels are skipped and no diagonal correction is needed) and sum
   each block's attenuation × path length × fill fraction. Where a chunk isn't loaded we only have heightmaps, so the
-  ray is classified as underground (rock), in leaves (between the ground and canopy heightmaps), among plants
-  (between the canopy and surface heightmaps: grass, crops, mostly air), or in the open.
+  ray is classified as underground (rock), in a tree's crown (between the ground and canopy heightmaps: leaves at
+  the top, mostly air further down), among plants (between the canopy and surface heightmaps: grass, crops, mostly
+  air), or in the open.
   An earlier version only walked real blocks within `block_radius` of each antenna and used heightmaps for the whole
   middle of the link, even through loaded chunks. A heightmap can't see a tunnel, so a straight 3×5 tunnel cut out
   at 134 blocks: past 2 × 64 blocks, the middle was assumed to be rock, at 7.4dB a block on the low band.
@@ -251,6 +252,14 @@ a Debye relaxation model and vegetation an empirical fit in the spirit of ITU-R 
 These are physically based (a 1m block of stone really does block Wi-Fi), so `material_loss_scale` is there for
 servers which want something more forgiving.
 
+**Leaves are capped.** However many a path passes straight through, they cost at most what ITU-R P.833-10 measured for
+a terminal within woodland (section 2.1): `A = A_m (1 − exp(−γd / A_m))`, where `γd` is what they'd cost at their
+specific attenuation and `A_m = 1.37 f^0.42` (f in MHz: mixed forest near St. Petersburg, 105–2117 MHz, receiver 1.5m
+up), about 18dB at 465MHz, 24dB at 930MHz and 34dB at 2.1GHz. Past that, what reaches a phone among trees comes over
+the top of the canopy and scattered within it. A short stretch costs about `γd`. Before the cap, a link along 200
+blocks of forest lost 48dB to its leaves on 930MHz, and a phone in a wood a few hundred blocks deep had no way out but
+diffraction over the canopy. The walks never give up on leaves alone, as they can't lose a link by themselves.
+
 ### Weather
 
 Rain barely affects VHF/UHF in reality (it matters above ~10GHz). Thunderstorms do raise the noise floor from
@@ -362,10 +371,15 @@ The receiver set only contains modems in loaded chunks, so the chunk at each end
 of the link may not be: the middle of a long link, and the blocks round an end beyond the chunks which keep it loaded
 (see the limitations). There the model has three heights per column: the ground (`MOTION_BLOCKING_NO_LEAVES`), the
 canopy (`MOTION_BLOCKING`, which counts leaves but not plants that don't stop movement) and the surface
-(`WORLD_SURFACE`). A block below the ground counts as rock, one up to the canopy as leaves, one up to the surface as
-plants (grass, flowers, crops, sugar cane: vegetation a tenth full, as such blocks are when loaded), and one above all
-three as air. Before the canopy was read, plants counted as leaves: a field of grass a block or two deep cost a ray
-grazing it ten times what it does loaded. Sources without the canopy take everything above the ground to be leaves.
+(`WORLD_SURFACE`). A block below the ground counts as rock, one up to the canopy as a tree's crown, one up to the
+surface as plants (grass, flowers, crops, sugar cane: vegetation a tenth full, as such blocks are when loaded), and one
+above all three as air. A crown is leaves at the top and mostly air beneath: the canopy's top block is all leaves, the
+next 0.9 full, then 0.5, 0.35, and 0.2 from four blocks down, as measured on 56,000 forest columns of a Tellus server
+(vanilla trees: canopies 5 blocks up at the median, half of each column leaves). Before that, everything from the
+ground to the canopy counted as leaves, so a ray grazing a forest a few blocks up paid for leaves where there are only
+trunks and air. Before the canopy was read, plants counted as leaves too: a field of grass a block or two deep cost a
+ray grazing it ten times what it does loaded. Sources without the canopy take everything above the ground to be
+crowns.
 The heights come from, in order:
 
 1. **Loaded chunks**, read live.

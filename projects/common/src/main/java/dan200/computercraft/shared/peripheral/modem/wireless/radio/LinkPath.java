@@ -116,7 +116,7 @@ public final class LinkPath {
         if (!walked) return new LinkResult(base, base, 0, 0, 0, Double.POSITIVE_INFINITY);
 
         var attenuation = RadioMaterial.attenuationTable(frequencyMHz);
-        var through = loss(attenuation, this.through);
+        var through = throughLoss(attenuation, this.through, frequencyMHz);
         var over = Double.POSITIVE_INFINITY;
         var diffraction = 0.0;
         if (txEscape != null && rxEscape != null) {
@@ -164,6 +164,50 @@ public final class LinkPath {
         return groundReflection
             ? RadioMath.groundReflectionLoss(distance, frequencyMHz, height1, height2)
             : RadioMath.freeSpaceLoss(distance, frequencyMHz);
+    }
+
+    /**
+     * The loss straight through some materials: as {@link #loss}, but with the leaves' share limited as
+     * {@link #vegetationLoss} has it.
+     *
+     * @param attenuation  Each material's attenuation, in dB per metre.
+     * @param metres       How many metres of each material there are.
+     * @param frequencyMHz The frequency, in MHz.
+     * @return The loss, in dB.
+     */
+    static double throughLoss(double[] attenuation, double[] metres, double frequencyMHz) {
+        var vegetation = RadioMaterial.VEGETATION.ordinal();
+        var leaves = attenuation[vegetation] * metres[vegetation];
+        return loss(attenuation, metres) - leaves + vegetationLoss(leaves, frequencyMHz);
+    }
+
+    /**
+     * What leaves cost a path, from what they would at their specific attenuation: the excess attenuation for a
+     * terminal within woodland of ITU-R P.833-10 (section 2.1, equation 1), {@code A_m (1 - exp(-loss / A_m))}. A short
+     * stretch of leaves costs what its attenuation says; a long one at most {@link #maxVegetationLoss}, since by then
+     * what reaches the far side comes over the top of the vegetation and scattered within it, not straight through.
+     *
+     * @param loss         The leaves' loss at their specific attenuation, in dB.
+     * @param frequencyMHz The frequency, in MHz.
+     * @return Their loss, in dB.
+     */
+    static double vegetationLoss(double loss, double frequencyMHz) {
+        if (loss <= 0) return 0;
+        var most = maxVegetationLoss(frequencyMHz);
+        return most * (1 - Math.exp(-loss / most));
+    }
+
+    /**
+     * The most leaves can cost a path: ITU-R P.833-10's {@code A_m = A_1 f^α} (section 2.1, equation 2), with
+     * {@code A_1 = 1.37} dB and {@code α = 0.42} as measured in mixed forest near St. Petersburg between 105.9 and
+     * 2117.5 MHz, with the receiver 1.5 m up (as a player holds a pocket computer): about 18 dB at 465 MHz, 24 dB at
+     * 930 MHz and 34 dB at 2.1 GHz.
+     *
+     * @param frequencyMHz The frequency, in MHz.
+     * @return The loss, in dB.
+     */
+    static double maxVegetationLoss(double frequencyMHz) {
+        return 1.37 * Math.pow(frequencyMHz, 0.42);
     }
 
     /**
