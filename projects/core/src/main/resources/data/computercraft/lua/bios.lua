@@ -567,10 +567,10 @@ local function inGame(locale)
 end
 
 -- Call a native function, and raise what it raises where its caller was called from, as it would have been. What it
--- raises says it was raised here: on the line which called it, which `where` is (so the two must share a line).
+-- raises says it was raised here: on the line which called it, which `where` is (so the two must share a line, and
+-- `where` is only worked out when something was raised).
 local function callNative(fn, value)
-    local ok, result = pcall(fn, value) local _, where = pcall(error, "", 2)
-    if ok then return result end
+    local ok, result = pcall(fn, value) if ok then return result end local _, where = pcall(error, "", 2)
     if type(result) == "string" then
         if result:sub(1, #where) == where then
             result = result:sub(#where + 1)
