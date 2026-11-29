@@ -349,6 +349,25 @@ the design above:
   information and when they're told to use or activate on a network, so a cell can't name a network which only looks
   like another (it names that network, and isn't signed for it). Older phones don't take a name with spaces or
   punctuation for a network's, so they say the network is newer than they are.
+  Version 8 lets each network's part say the network's time zone (`tz`, in minutes ahead of UTC: whole quarter hours
+  from UTC-12:00 to UTC+14:00, as the real world's are), signed with the rest of that part. Older phones don't
+  believe the system information of a network which says one (they check the rest without it); a network which says
+  none sends what it always did.
+- **Time zones.** A world which is the Earth (Tellus) shifts each player's day by their longitude, as the sun does,
+  while `os.time` gives the world's own clock, which is the time at 0°. So a computer has a time zone (`os.setTimeZone`,
+  kept in the `os.time_zone` setting), in hours, which shifts its in-game clock: `os.time`, `os.day`, `os.epoch` and
+  `os.setAlarm`, for `"ingame"` (or nothing), together, so they agree at midnight. Real time and `os.date` aren't
+  shifted. As phones take the time zone from their network (LTE's NITZ), a network's administrator sets its time zone
+  (`cellcore timezone UTC+1`, or Network settings in its menu, from a list of the world's time zones), which its core
+  tells its cells (when they join, and at once when it changes) and they say, per network, in their system
+  information: a cell which several networks share says each one's. A phone takes the time zone of the network it's
+  attached through (its own, or one it roams on), from its cell, if that cell's system information for that network
+  checked out: anyone could say any time zone, and a network whose cells can't be checked gives none. It sets the
+  computer's time zone each time it attaches or moves to another cell where its network says one, and whenever it
+  says another; where it says none, the time zone stays as it was. Unless told not to: `cell timezone <offset>`, or
+  turning off "Set time zone automatically" under Advanced settings, Time zone, keeps the time zone as it's set (by
+  hand, from the list there, or with `os.setTimeZone`), until `cell timezone auto` (`net.cell.setAutoTimeZone`).
+  Alarms already set go off when they were set to, by the old time zone.
 - **Signing and checking system information less often:** a phone used to check every cell's signature each time it
   heard it, which on a busy server was most of what computers spent on cryptography. A cell now sends the same signed
   system information, byte for byte, until something in it other than the time changes (its load, a certificate, a

@@ -17,6 +17,7 @@ local function usage()
     print(name .. " bands [all|<band>...]")
     print(name .. " pin [<cell> [carrier]|off]")
     print(name .. " power [<dBm>|default]")
+    print(name .. " timezone [auto|<offset>]")
     print(name .. " on|off")
     print(name .. " monitor")
     print(name .. " locate")
@@ -633,6 +634,29 @@ elseif command == "power" and #args <= 2 then
     if power.least and power.most then
         print(("This %s may send with %g to %g dBm."):format(power.device, power.least, power.most))
     end
+elseif command == "timezone" and #args <= 2 then
+    -- The computer's time zone: set automatically, from the network's, or by hand.
+    local time_zones = require "cc.internal.time_zones"
+    if args[2] == "auto" then
+        net.cell.setAutoTimeZone(true)
+    elseif args[2] then
+        local hours = time_zones.parse(args[2])
+        if not hours or hours < -12 or hours > 14 then
+            printError("Expected a time zone from UTC-12:00 to UTC+14:00, such as UTC+1 or +5:30, or 'auto'.")
+            return
+        end
+        net.cell.setAutoTimeZone(false)
+        os.setTimeZone(hours)
+    end
+    local info, zone = net.cell.info(), time_zones.format(os.getTimeZone())
+    if info.auto_time_zone == false then
+        print(("The time zone is %s, chosen by hand. 'cell timezone auto' sets it from the network's."):format(zone))
+    elseif info.network_time_zone then
+        print(("The time zone is %s, from the network's."):format(zone))
+    else
+        print(("The time zone is %s. It's set from the network's, once the network says one."):format(zone))
+    end
+    print(("The time is %s."):format(textutils.formatTime(os.time(), true)))
 elseif (command == "on" or command == "off") and #args == 1 then
     local ok, err = net.cell.setEnabled(command == "on")
     if not ok then

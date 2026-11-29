@@ -16,7 +16,7 @@ describe("The cell program's GUI", function()
                 address = "10.64.0.2", heard = {}, events = {},
             },
             messages = {}, networks = {}, sent = {}, read = {}, deleted = {}, chosen = {}, enabled = {}, timers = {},
-            bands = {}, pins = {}, powers = {},
+            bands = {}, pins = {}, powers = {}, auto_time_zones = {}, time_zones = {}, time_zone = 0,
             -- A pocket computer's modem, at the phone's default.
             power = { default = 23, device = "pocket computer", kind = "wireless", now = 23, least = -30, most = 23 },
         }
@@ -86,6 +86,17 @@ describe("The cell program's GUI", function()
             if phone.refuse then return nil, phone.refuse end
             phone.power.power = power
             return true
+        end)
+        stub(net.cell, "setAutoTimeZone", function(enabled)
+            phone.auto_time_zones[#phone.auto_time_zones + 1] = enabled
+            phone.info.auto_time_zone = enabled
+            return true
+        end)
+        -- The computer's time zone, as os.setTimeZone keeps it.
+        stub(os, "getTimeZone", function() return phone.time_zone end)
+        stub(os, "setTimeZone", function(zone)
+            phone.time_zones[#phone.time_zones + 1] = zone or "none"
+            phone.time_zone = zone or 0
         end)
         stub(net.cell, "setEnabled", function(enabled)
             phone.enabled[#phone.enabled + 1] = enabled
@@ -1584,6 +1595,72 @@ describe("The cell program's GUI", function()
                 expect(app.says("While this computer runs a cell, it sends with the cell's 30 dBm.")):eq(true)
                 app.key(keys.tab)
                 expect(app.line(2)):eq("Advanced settings")
+            end)
+        end)
+
+        it("set the time zone automatically, or from a list of the world's once that's turned off", function()
+            local phone = fake_phone()
+            phone.info.auto_time_zone, phone.info.network_time_zone, phone.time_zone = true, 1, 1
+            run(phone, {}, function(app)
+                open(app)
+                expect(app.line(7)):str_match("^ Time zone +UTC%+01:00$")
+                app.key(keys.down, keys.down, keys.down, keys.enter)
+                expect(app.line(2)):eq("Time zone")
+                -- A pocket computer has room for a shorter name.
+                expect(app.line(4)):str_match("^ Set automatically +On$")
+                expect(app.line(5)):str_match("^ Time zone +UTC%+01:00$")
+                expect(app.fg(5):sub(2, 10)):eq(("8"):rep(9))
+                expect(app.says("From your network, which says UTC+01:00.")):eq(true)
+
+                -- While it's set automatically, the time zone can't be chosen.
+                app.key(keys.down, keys.enter)
+                expect(app.line(2)):eq("Time zone")
+                expect(app.says("Turn off Set automatically to choose one.")):eq(true)
+                expect(phone.time_zones):same {}
+
+                -- Turned off, it can: from a list, which begins at the one it has.
+                app.key(keys.up, keys.enter)
+                expect(phone.auto_time_zones):same { false }
+                expect(app.line(4)):str_match("^ Set automatically +Off$")
+                expect(app.fg(5):sub(2, 10)):eq(("0"):rep(9))
+                expect(app.says("Chosen by hand.")):eq(true)
+                app.key(keys.down, keys.enter)
+                expect(app.line(2)):eq("Choose a time zone   16/38")
+                expect(app.line(19)):eq(" * UTC+01:00 Berlin")
+                expect(app.bg(19):sub(1, 5)):eq(("0"):rep(5))
+                expect(app.line(4)):eq("   UTC-12:00 Baker Island")
+                app.key(keys.down, keys.down, keys.down, keys.enter)
+                expect(phone.time_zones):same { 3.5 }
+                expect(app.line(2)):eq("Time zone")
+                expect(app.line(5)):str_match("^ Time zone +UTC%+03:30$")
+                expect(app.says("The time zone is UTC+03:30.")):eq(true)
+
+                -- One which isn't in the list is listed first, as it is: and Q leaves the list as it was.
+                phone.time_zone = 0.9
+                app.key(keys.enter)
+                expect(app.line(4)):eq(" * UTC+00:54")
+                expect(app.line(5)):eq("   UTC-12:00 Baker Island")
+                app.key(keys.backspace)
+                expect(phone.time_zones):same { 3.5 }
+
+                -- On again, back where it was.
+                app.key(keys.up, keys.enter)
+                expect(phone.auto_time_zones):same { false, true }
+                expect(app.line(4)):str_match("^ Set automatically +On$")
+                app.key(keys.backspace)
+                expect(app.line(2)):eq("Advanced settings")
+            end)
+        end)
+
+        it("say the whole name of the time zone setting, where there's room", function()
+            local phone = fake_phone()
+            phone.info.auto_time_zone = true
+            run(phone, { width = 39 }, function(app)
+                open(app)
+                app.key(keys.down, keys.down, keys.down, keys.enter)
+                expect(app.line(4)):str_match("^ Set time zone automatically +On$")
+                -- With no time zone from the network, it says the phone keeps its own.
+                expect(app.says("Your network doesn't say its time zone here: the phone keeps the one it has.")):eq(true)
             end)
         end)
 

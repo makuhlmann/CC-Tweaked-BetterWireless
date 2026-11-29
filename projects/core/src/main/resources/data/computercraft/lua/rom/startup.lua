@@ -136,7 +136,7 @@ shell.setCompletionFunction("rom/programs/http/pastebin.lua", completion.build(
 shell.setCompletionFunction("rom/programs/rednet/chat.lua", completion.build({ completion.choice, { "host ", "join " } }))
 local cellcore_commands = {
     "status", "log", "add ", "subscribers", "remove ", "set ", "cells", "allow ", "deny ", "networks", "network ",
-    "numbers ", "rename ", "spectrum ", "beacon ", "dns ", "domain ", "hostnames ", "restart", "roaming", "carry ", "uncarry ", "partner ",
+    "numbers ", "rename ", "spectrum ", "beacon ", "timezone ", "dns ", "domain ", "hostnames ", "restart", "roaming", "carry ", "uncarry ", "partner ",
     "peers", "peer ", "unpeer ",
 }
 shell.setCompletionFunction("rom/programs/net/cellcore.lua", function(shell, index, text, previous)
@@ -172,8 +172,8 @@ end)
 shell.setCompletionFunction("rom/programs/net/cell.lua", function(shell, index, text, previous)
     if index == 1 then
         return completion.choice(shell, text, previous, {
-            "status", "activate ", "send ", "messages", "networks", "network ", "bands ", "pin ", "power ", "on", "off",
-            "monitor", "gui",
+            "status", "activate ", "send ", "messages", "networks", "network ", "bands ", "pin ", "power ", "timezone ",
+            "on", "off", "monitor", "gui",
             "bar ",
         })
     elseif index == 2 and previous[2] == "network" then
@@ -182,6 +182,8 @@ shell.setCompletionFunction("rom/programs/net/cell.lua", function(shell, index, 
             if network.allowed then choices[#choices + 1] = network.name end
         end
         return completion.choice(shell, text, previous, choices)
+    elseif index == 2 and previous[2] == "timezone" then
+        return completion.choice(shell, text, previous, { "auto" })
     elseif index == 2 and previous[2] == "bar" then
         local choices = completion.choice(shell, text, previous, { "on", "off" }) or {}
         for _, choice in ipairs(completion.programWithArgs(shell, text, previous, 3) or {}) do

@@ -231,9 +231,11 @@ end
 @tparam string network The network's name.
 @tparam {
     certificate = string, core = number, tunnel_key = string, control = function(message:table), carriers? = { number... },
+    time_zone? = number,
 } options The cell's certificate from the network's operator; the address of its core, and the key for the tunnel to
-it; a way to send that core control messages; and the carriers that network's cells use, to name in our system
-information, so its phones listen for them.
+it; a way to send that core control messages; the carriers that network's cells use, to name in our system
+information, so its phones listen for them; and the network's time zone, in minutes ahead of UTC, if it says one
+(phones set their clocks by it).
 @treturn table The network's link: give it what the core sends (`link:control(message)`), and stop serving the network
 with `link:stop()`. Stopping the last network the cell serves stops the cell.
 ]]
@@ -244,6 +246,7 @@ function Tower:add_network(network, options)
         tower = self, network = network, certificate = options.certificate, core = options.core,
         control_send = options.control, path = {}, by_teid = {},
         carriers = common.is_carriers(options.carriers) and options.carriers or { self.carrier },
+        time_zone = common.is_time_zone(options.time_zone) and options.time_zone or nil,
         tunnel = common.new_sealer(self.crypto, options.tunnel_key, common.UPLINK, common.DOWNLINK, self.epoch),
     }, Link)
     self.links[network] = link
@@ -288,6 +291,7 @@ function Tower:beacon()
         if #link.path <= common.MAX_PATH and self.can_serve(link.core) and #networks < common.MAX_SIB_NETWORKS then
             networks[#networks + 1] = {
                 network = name, certificate = link.certificate, path = link.path, carriers = self:carriers_of(link),
+                time_zone = link.time_zone,
             }
         end
     end
@@ -522,6 +526,9 @@ function Tower:control(message, link)
     elseif op == "interval" and common.is_interval(message.interval) then
         self.core_interval = message.interval
         if not self.fixed_interval then self.interval = message.interval end
+    elseif op == "time_zone" then
+        -- The network's administrator set its time zone (`tz`, in minutes), or said it has none.
+        link.time_zone = common.is_time_zone(message.tz) and message.tz or nil
     elseif op == "release" and is_id(message.teid) then
         local context = link.by_teid[message.teid]
         if context then forget(self, context) end

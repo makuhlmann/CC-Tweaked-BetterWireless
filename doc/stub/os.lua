@@ -132,3 +132,33 @@ such as [`loadfile`].
 @see loadfile
 ]]
 function run(env, path, ...) end
+
+--[[- Set this computer's time zone: how many hours its in-game clock is ahead of the world's own.
+
+[`os.time`], [`os.day`] and [`os.epoch`] (for the in-game clock: `"ingame"`, or nothing) give the time in this time
+zone, and [`os.setAlarm`] takes it. With a world which is the Earth, where the sun rises earlier the further east one
+is, a computer can so keep the time where it is: as places do, with the real world's time zones (`1` for UTC+01:00,
+`5.5` for UTC+05:30, `-3.5` for UTC-03:30), or to the minute, by its longitude (east of the world's own clock, which is
+at 0°: an hour for every 15°).
+
+The time zone is kept (in the `os.time_zone` setting, in `.settings`), and is still set after the computer restarts.
+A phone sets it from its network's cells, unless it's told not to (`cell timezone`).
+
+Real time ([`os.time`] with `"utc"` or `"local"`, and [`os.date`]) isn't shifted. Alarms already set go off when they
+were set to, by the old time zone.
+
+@tparam number|nil zone The time zone, in hours, from -12 to 14; or `nil` (or `0`) for the world's own clock.
+@throws If the time zone is outside that.
+@usage Keep the time in Berlin, an hour ahead of the world's own clock.
+
+    os.setTimeZone(1)
+    print(textutils.formatTime(os.time()))
+@see os.getTimeZone
+]]
+function setTimeZone(zone) end
+
+--- Get this computer's time zone, as [`os.setTimeZone`] set it.
+--
+-- @treturn number How many hours this computer's in-game clock is ahead of the world's own: `0` for none.
+-- @see os.setTimeZone
+function getTimeZone() end

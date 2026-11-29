@@ -768,6 +768,25 @@ describe("The net library", function()
             clean()
         end)
 
+        it("keeps whether the phone sets the time zone from its network's", function()
+            local info = net.cell.info()
+            expect({ info.auto_time_zone, info.network_time_zone }):same { true, nil }
+            expect(net.cell.setAutoTimeZone(false)):eq(true)
+            expect(net.cell.info().auto_time_zone):eq(false)
+            local file = fs.open("/.net/phone", "r")
+            expect(textutils.unserialise(file.readAll())):same { manual_time_zone = true }
+            file.close()
+            expect(net.cell.setAutoTimeZone(true)):eq(true)
+            expect(net.cell.info().auto_time_zone):eq(true)
+            expect.error(net.cell.setAutoTimeZone, "yes"):eq("bad argument #1 (boolean expected, got string)")
+            expect.error(net.cell.setAutoTimeZone):eq("bad argument #1 (boolean expected, got nil)")
+
+            -- What a file says which isn't true counts as automatic.
+            write("/.net/phone", { manual_time_zone = "yes" })
+            expect(net.cell.info().auto_time_zone):eq(true)
+            clean()
+        end)
+
         it("lists networks the SIM treats as its own with it", function()
             write("/.net/sim", {
                 network = "ACME", key = ("ab"):rep(32), signing = ("cd"):rep(32), id = "ACME-1", number = "1",

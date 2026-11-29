@@ -3,8 +3,8 @@
 -- SPDX-License-Identifier: MPL-2.0
 
 --[[- The phone's menus, which run beneath its status bar: to read and write messages, a conversation with each number,
-to choose a network, to say which bands and which cell it may use and how much power it sends with, to turn cell
-service off and on, and to open the monitor.
+to choose a network, to say which bands and which cell it may use and how much power it sends with, to set the time
+zone (from the network's, or by hand), to turn cell service off and on, and to open the monitor.
 
 Everything here is drawn for a pocket computer's screen, and works on wider ones. Basic computers get greys where
 advanced ones get colours, and everything can be done with the keyboard alone.
@@ -20,6 +20,7 @@ local bar = require "cc.internal.net.cell.bar"
 local bands = require "cc.internal.net.bands"
 local common = require "cc.internal.net.cell.common"
 local menu = require "cc.internal.net.cell.menu"
+local time_zones = require "cc.internal.time_zones"
 
 -- What every menu is made of: the phone's, a cell's and a core's.
 local fit, wrapped, c, put, clear, present = menu.fit, menu.wrapped, menu.c, menu.put, menu.clear, menu.present
@@ -620,6 +621,73 @@ local function power_screen()
     return result
 end
 
+-- The computer's time zone, which os.time shifts the in-game clock by, in hours.
+local function time_zone_now()
+    return os.getTimeZone and os.getTimeZone() or 0
+end
+
+--[[ The time zone: set automatically, from the network's (as it is unless turned off), or chosen from a list of the
+world's time zones, which is only open while it isn't set automatically. ]]
+local function time_zone_screen()
+    local result, result_fg
+    -- What turns it on and off, as long as the screen is wide enough to say it.
+    local function auto_label()
+        local w = term.getSize()
+        return w >= 32 and "Set time zone automatically" or "Set automatically"
+    end
+    list_screen {
+        hint = { "Enter: change", "Q: back" },
+        refresh = NETWORKS_REFRESH,
+        title = function() return "Time zone" end,
+        note = function()
+            if result then return result, result_fg end
+            local info = net.cell.info()
+            if info.auto_time_zone == false then return "Chosen by hand." end
+            if info.network_time_zone then
+                return ("From your network, which says %s."):format(time_zones.format(info.network_time_zone))
+            end
+            return "Your network doesn't say its time zone here: the phone keeps the one it has."
+        end,
+        items = function()
+            local auto = net.cell.info().auto_time_zone ~= false
+            return {
+                { id = "auto", text = " " .. auto_label(), tail = { { auto and "On" or "Off", colours.lightGrey } } },
+                {
+                    id = "zone", text = " Time zone", fg = auto and colours.lightGrey or nil,
+                    tail = { { time_zones.format(time_zone_now()), colours.lightGrey } },
+                },
+            }
+        end,
+        choose = function(item)
+            result, result_fg = nil, nil
+            local auto = net.cell.info().auto_time_zone ~= false
+            if item.id == "auto" then
+                local ok, err = net.cell.setAutoTimeZone(not auto)
+                if not ok then result, result_fg = tostring(err or "That can't be changed"), c(colours.red) end
+                bar.touch()
+            elseif auto then
+                result = ("Turn off %s to choose one."):format(auto_label())
+                result_fg = c(colours.orange, colours.lightGrey)
+            else
+                local zone = time_zone_now()
+                local chosen = menu.time_zone_screen {
+                    title = "Choose a time zone", current = zone,
+                    choose = function(hours)
+                        local ok, err = pcall(os.setTimeZone, hours)
+                        if not ok then return tostring(err) end
+                        return nil
+                    end,
+                }
+                if chosen then
+                    bar.touch()
+                    result = ("The time zone is %s."):format(time_zones.format(time_zone_now()))
+                end
+            end
+            return nil
+        end,
+    }
+end
+
 local function advanced_screen()
     local result
     list_screen {
@@ -639,6 +707,7 @@ local function advanced_screen()
                     id = "power", text = " Transmit power",
                     tail = { { ("%g dBm"):format(power_now(net.cell.transmitPower())), colours.lightGrey } },
                 },
+                { id = "time_zone", text = " Time zone", tail = { { time_zones.format(time_zone_now()), colours.lightGrey } } },
             }
         end,
         choose = function(item)
@@ -647,6 +716,8 @@ local function advanced_screen()
                 bands_screen()
             elseif item.id == "pin" then
                 pin_screen()
+            elseif item.id == "time_zone" then
+                time_zone_screen()
             else
                 result = power_screen()
             end

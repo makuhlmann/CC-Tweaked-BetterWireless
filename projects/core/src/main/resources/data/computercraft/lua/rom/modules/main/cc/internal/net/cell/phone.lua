@@ -211,7 +211,7 @@ end
     on_message? = function(from:string, text:string),
     on_sent? = function(id:number, ok:boolean, reason:string|nil),
     on_activated? = function(info:table), relay? = function():boolean,
-    bands? = { string... }, pinned? = number,
+    bands? = { string... }, pinned? = number, on_time_zone? = function(minutes:number),
 } options The stack; the `crypto` API; the modem cells are heard on, and what kind it is (`"wireless"` or
 `"ender"`); the time, as `os.epoch("utc")` gives; the
 phone's SIM key; its operator's network name, X25519 key and Ed25519 signing key, if it has been activated (and, if
@@ -223,8 +223,9 @@ to give back as the operator's `since`, and the name it had; what to call
 when its state changes; what to call with each message; what to call when the network has taken a message we sent (or
 refused it, or it couldn't be sent); what to call when it's activated, with the operator's keys and its subscription,
 to save them; whether this computer is a relay, whose cell's backhaul is this phone (so it avoids cells already as
-many relays from the core as a chain may have); and the only bands it may use, and the only cell, if it was told (as
-`restrict` takes them).
+many relays from the core as a chain may have); the only bands it may use, and the only cell, if it was told (as
+`restrict` takes them); and what to call with the time zone the phone's network says (in minutes ahead of UTC), each
+time the phone attaches or moves to another cell where it says one, and whenever it says another.
 @treturn table The phone.
 ]]
 local function new(options)
@@ -235,6 +236,7 @@ local function new(options)
         on_message = options.on_message or function() end, on_activated = options.on_activated or function() end,
         on_sent = options.on_sent or function() end, on_partners = options.on_partners or function() end,
         on_renamed = options.on_renamed or function() end,
+        on_time_zone = options.on_time_zone or function() end,
         partners = options.partners or {}, equivalent = options.equivalent or {}, selection = options.selection,
         -- For each operator's key, when the newest certificate we've seen it give a cell expires (under the name we
         -- know its network by): a network which was renamed gives newer ones. And who issued each certificate heard.
@@ -801,6 +803,8 @@ function Phone:radio(src, message, signal, distance)
             networks[i] = {
                 network = name, verified = verified, path = entry.path, carriers = entry.carriers,
                 cert = type(entry.cert) == "string" and entry.cert or nil,
+                -- The network's time zone, which only counts if it checked out: anyone could say any.
+                tz = verified and common.is_time_zone(entry.tz) and entry.tz or nil,
             }
         end
         -- Anyone can send system information with a real cell's ID, saying it's somewhere else, on another channel, sent
@@ -821,7 +825,9 @@ function Phone:radio(src, message, signal, distance)
                     cell = { samples = {}, networks = {} }
                     self.cells[src] = cell
                 end
-                cell.networks[network.network] = { heard = now, path = network.path, unverified = not network.verified or nil }
+                cell.networks[network.network] = {
+                    heard = now, path = network.path, unverified = not network.verified or nil, tz = network.tz,
+                }
                 used = true
             end
         end
@@ -1480,6 +1486,29 @@ function Phone:measure()
         self:update_route()
         self:check(self.here)
     end
+    self:check_time_zone()
+end
+
+--- The time zone our network says, through the cell we're attached to, if it says one and its system information
+-- checked out: in minutes ahead of UTC.
+--
+-- @treturn number|nil The time zone.
+function Phone:network_time_zone()
+    if self.state ~= "attached" then return nil end
+    local cell = self.cells[self.cell]
+    local entry = cell and self.via and cell.networks[self.via]
+    return entry and entry.tz
+end
+
+--[[ Tell `on_time_zone` the time zone our network says, as a phone hears it from its network: whenever we attach, or
+move to another cell, where it says one, and whenever it says another. Where it says none, we say nothing: the phone's
+clock stays as it was. ]]
+function Phone:check_time_zone()
+    local zone = self:network_time_zone()
+    local key = zone and ("%s %s %d"):format(tostring(self.cell), tostring(self.via), zone) or nil
+    if key == self.time_zone_heard then return end
+    self.time_zone_heard = key
+    if zone then self.on_time_zone(zone) end
 end
 
 -- Forget cells which have been quiet too long, and how to reach cells we no longer know of: anyone can make up cells,
@@ -1803,6 +1832,8 @@ function Phone:info()
         sent_age = self.sent_at and now - self.sent_at, received_age = self.received_at and now - self.received_at,
         -- A cell or core newer than we are was heard lately: if we can't attach, that may be why.
         newer = self.newer_heard ~= nil and now - self.newer_heard <= FORGET,
+        -- The time zone our network says, in minutes ahead of UTC.
+        time_zone = self:network_time_zone(),
     }
 end
 

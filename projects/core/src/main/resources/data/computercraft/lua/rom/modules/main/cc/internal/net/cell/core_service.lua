@@ -44,6 +44,7 @@ local dns = require "cc.internal.net.dns"
 local files = require "cc.internal.net.files"
 local networks = require "cc.internal.net.cell.networks"
 local tasks = require "cc.internal.net.tasks"
+local time_zones = require "cc.internal.time_zones"
 
 --- How many computers may wait to be allowed at once.
 local MAX_WAITING = 16
@@ -482,6 +483,14 @@ function Service:beacon_interval()
     return common.is_interval(interval) and interval or common.DEFAULT_INTERVAL
 end
 
+--- This network's time zone, which its cells say, and phones set their clocks by: in minutes ahead of UTC.
+--
+-- @treturn number|nil The time zone, or `nil` if the network says none.
+function Service:time_zone()
+    local zone = self.config.time_zone
+    return common.is_time_zone(zone) and zone or nil
+end
+
 -- Whether a carrier and an uplink channel, as a cell says it has them, go together.
 local function is_placed(carrier, ul)
     return common.is_id(carrier) and bands.carrier(carrier) ~= nil and common.is_uplink(ul) and bands.carrier_of(ul) == carrier
@@ -718,7 +727,7 @@ function Service:serve_cell(connection, key, hello, id)
     local welcome = {
         v = common.VERSION, network = network, certificate = welcome_cells[1].certificate,
         tunnel_key = welcome_cells[1].tunnel_key, carrier = cells[1].carrier, ul = cells[1].ul,
-        interval = self:beacon_interval(), carriers = self:spectrum(),
+        interval = self:beacon_interval(), carriers = self:spectrum(), time_zone = self:time_zone(),
         cells = welcome_cells, unplaced = unplaced[1] and unplaced or nil,
     }
     if not connection:send(welcome) then
@@ -1131,7 +1140,7 @@ function requests.status(self)
     local result = {
         network = self.config.network, prefix = self.config.prefix, messages = #self.core.messages, codes = 0,
         cells = {}, allowed = {}, waiting = {}, subscribers = {}, networks = {},
-        number_prefix = self.config.number_prefix, interval = self:beacon_interval(),
+        number_prefix = self.config.number_prefix, interval = self:beacon_interval(), time_zone = self:time_zone(),
         dns = self.config.dns or {}, domain = self.config.domain,
         hostnames = self.config.hostnames and {
             server = self.config.hostnames.server, zone = self.config.hostnames.zone,
@@ -1573,6 +1582,26 @@ function requests.beacon(self, request, by)
         self:log(("Cells now send system information every %s seconds%s"):format(request.interval, self:by(by)))
     end
     return { interval = self:beacon_interval() }
+end
+
+--[[- See or set this network's time zone, which its cells say in their system information, and phones set their
+clocks by (unless told not to): `time_zone`, in minutes ahead of UTC, or `false` for none. Cells connected now say it
+at once.
+]]
+function requests.time_zone(self, request, by)
+    local zone = request.time_zone
+    if zone ~= nil then
+        if zone ~= false and not common.is_time_zone(zone) then return { error = time_zones.RULE } end
+        zone = zone or nil
+        self:set_config("time_zone", zone)
+        self:tell_cells({ op = "time_zone", tz = zone })
+        if zone then
+            self:log(("Cells now say the time zone is %s%s"):format(time_zones.format(zone / 60), self:by(by)))
+        else
+            self:log(("Cells no longer say a time zone%s"):format(self:by(by)))
+        end
+    end
+    return { time_zone = self:time_zone() }
 end
 
 --[[- See or set the DNS servers and domain this network's phones are given, to look names up with. `servers` is a list

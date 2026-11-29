@@ -17,6 +17,7 @@ local expect = require "cc.expect".expect
 local files = require "cc.internal.net.files"
 local common = require "cc.internal.net.cell.common"
 local bands = require "cc.internal.net.bands"
+local time_zones = require "cc.internal.time_zones"
 
 local to_hex, from_hex, read_table = files.hex.encode, files.hex.decode, files.read_table
 
@@ -64,7 +65,8 @@ local cell_wake_queued = false
 local SIM_FILE = "/.net/sim"
 local INBOX_FILE = "/.net/messages"
 -- What the user has chosen: `off` (cell service is turned off), `listen` (without a SIM, it's turned on: the phone
--- listens for cells) and `network` (the only network to use).
+-- listens for cells), `network` (the only network to use), and `manual_time_zone` (the computer keeps its own time
+-- zone, rather than setting it from its network's).
 local PHONE_FILE = "/.net/phone"
 local MAX_INBOX = 100
 -- How many sent messages may wait to be sent while cell service is off: as many as the phone keeps.
@@ -211,6 +213,14 @@ local function phone_bands(list)
     return result[1] and result or nil
 end
 
+--[[ Set this computer's time zone to the one its phone's network says (in minutes ahead of UTC), as phones set their
+clocks by their network: unless it was told to keep its own. ]]
+local function apply_time_zone(minutes)
+    if not common.is_time_zone(minutes) or read_table(PHONE_FILE).manual_time_zone == true then return end
+    local hours = minutes / 60
+    if os.getTimeZone and os.getTimeZone() ~= hours then pcall(os.setTimeZone, hours) end
+end
+
 local function new_phone(operator, partners, equivalent)
     -- A computer may be a phone and a cell at once: a relay, whose cell reaches the core through its phone.
     local modem, kind = radio_modem()
@@ -246,6 +256,7 @@ local function new_phone(operator, partners, equivalent)
         -- With a cell on this computer, this phone may be its backhaul.
         relay = function() return background.cell ~= nil end,
         on_change = function(phone) os.queueEvent("cell_state", phone.state) end,
+        on_time_zone = apply_time_zone,
         on_sent = function(id, ok, reason)
             change_messages(function(message) return message.id == id and message.status == "sending" end, function(message)
                 message.status, message.error = ok and "sent" or "failed", reason
@@ -498,7 +509,7 @@ local function start_cell_service(config)
             end
             return tower:add_network(welcome.network, {
                 certificate = welcome.certificate, core = address.parse(welcome.core), tunnel_key = welcome.tunnel_key,
-                control = control, carriers = welcome.carriers,
+                control = control, carriers = welcome.carriers, time_zone = welcome.time_zone,
             })
         end,
         sleep = sleep, wake = cell_wake,
@@ -734,6 +745,28 @@ function Manager:beacon(interval)
     return self:request({ op = "beacon", interval = interval })
 end
 
+--[[- See or set the network's time zone, which its cells say, and its phones set their clocks by (unless they're told
+not to). Cells connected now say it at once.
+
+@tparam[opt] number|false zone The time zone, in hours ahead of UTC, in quarter hours from -12 to 14 (`1` for UTC+01:00,
+`5.5` for UTC+05:30); `false` for none; or `nil` to leave it as it is.
+@treturn[1] table The `time_zone`, in hours, if the network has one.
+@treturn[2] nil If it couldn't be set.
+@treturn[2] string Why not.
+]]
+function Manager:timeZone(zone)
+    expect(1, zone, "number", "boolean", "nil")
+    if zone == true then return nil, time_zones.RULE end
+    local minutes = zone
+    if type(zone) == "number" then
+        if zone ~= zone or math.abs(zone) == math.huge then return nil, time_zones.RULE end
+        minutes = time_zones.minutes_of(zone)
+    end
+    local reply, err = self:request({ op = "time_zone", time_zone = minutes })
+    if not reply then return nil, err end
+    return { time_zone = common.is_time_zone(reply.time_zone) and reply.time_zone / 60 or nil }
+end
+
 --[[- See or set the DNS servers and domain the network's phones are given, to look names up with. Phones attached now
 hear of a change at once.
 
@@ -855,6 +888,10 @@ function api.info()
     info.selection = type(chosen.network) == "string" and chosen.network or "auto"
     info.bands, info.pinned = phone_bands(chosen.bands), common.is_id(chosen.pinned) and chosen.pinned or nil
     info.power = read_power(chosen.power)
+    -- The time zone: set from the network's (`time_zone` from the phone, in minutes), unless told otherwise.
+    info.auto_time_zone = chosen.manual_time_zone ~= true
+    info.network_time_zone = common.is_time_zone(info.time_zone) and info.time_zone / 60 or nil
+    info.time_zone = nil
     info.roaming = info.roaming == true
     info.newer = info.newer == true
     info.fading = info.fading == true
@@ -1134,6 +1171,19 @@ function api.setPower(power)
     chosen.power = power
     write_table(PHONE_FILE, chosen)
     apply_power()
+    return true
+end
+
+function api.setAutoTimeZone(enabled)
+    load()
+    local chosen = read_table(PHONE_FILE)
+    chosen.manual_time_zone = not enabled or nil
+    write_table(PHONE_FILE, chosen)
+    -- Turned on again, it takes the network's at once, if it says one.
+    if enabled and phone_instance and phone_instance.network_time_zone then
+        apply_time_zone(phone_instance:network_time_zone())
+    end
+    os.queueEvent("cell_state", api.info().state)
     return true
 end
 

@@ -260,6 +260,7 @@ one a moment too long doesn't go through several screens.
  - `refresh`: how often to get the list again, in seconds;
  - `events`: other events to get the list again for, by name;
  - `follow`: whether to stay at the end of the list as it grows, while the last item is the chosen one (as for a log);
+ - `start`: the `id` of the item to choose to begin with, rather than the first;
  - `back`: `"quit"` if there's nowhere to go back to, so Q and Backspace quit (and Left does nothing). The list then
    returns `"quit"`.
 
@@ -343,6 +344,14 @@ local function list_screen(options)
     end
 
     load()
+    if options.start ~= nil then
+        for i, item in ipairs(items) do
+            if item.id == options.start then
+                selected = i
+                break
+            end
+        end
+    end
     local timer = options.refresh and os.startTimer(options.refresh)
 
     -- Get the list again, and count the time to the next time from now: getting it may take a while (a core on another
@@ -686,6 +695,56 @@ local function wait_for(fn, ...)
     return table.unpack(result, 2, result.n)
 end
 
+--[[- Choose a time zone, as from a drop-down list: every time zone in use, with a place which keeps it, the one chosen
+now marked and chosen to begin with. It ends once one is chosen, or the user goes back.
+
+@tparam {
+    title = string, current? = number, none? = string, note? = string,
+    choose = function(hours:number|nil):string|nil,
+} options The screen's title; the time zone chosen now, in hours ahead of UTC (one which no place keeps is listed
+first, as it is); what to call the choice of none, if there may be none; a note to show beneath the list; and what to
+do with the time zone chosen (`nil` for none), which returns why it can't be chosen, if it can't.
+@treturn boolean Whether one was chosen.
+]]
+local function time_zone_screen(options)
+    local zones = require "cc.internal.time_zones"
+    local current, problem = options.current, nil
+    local custom = current ~= nil and not zones.place_of(current)
+    local start = current == nil and "none" or custom and "custom" or zones.minutes_of(current)
+    local result = list_screen {
+        title = function() return options.title end,
+        hint = { "Enter: choose", "Q: back" },
+        start = start,
+        note = function()
+            if problem then return problem, c(colours.red) end
+            return options.note
+        end,
+        items = function()
+            local items = {}
+            if options.none then
+                items[1] = { id = "none", text = (" %s %s"):format(current == nil and "*" or " ", options.none) }
+            end
+            if custom then items[#items + 1] = { id = "custom", hours = current, text = " * " .. zones.format(current) } end
+            for _, zone in ipairs(zones.list()) do
+                items[#items + 1] = {
+                    id = zone.minutes, hours = zone.hours,
+                    text = (" %s %s %s"):format(zone.minutes == start and "*" or " ", zone.name, zone.place),
+                }
+            end
+            return items
+        end,
+        choose = function(item)
+            local err = options.choose(item.hours)
+            if err then
+                problem = err
+                return nil
+            end
+            return "chosen"
+        end,
+    }
+    return result == "chosen"
+end
+
 return {
     wait_for = wait_for,
     fit = fit,
@@ -708,4 +767,5 @@ return {
     draw_field = draw_field,
     input_screen = input_screen,
     message_screen = message_screen,
+    time_zone_screen = time_zone_screen,
 }

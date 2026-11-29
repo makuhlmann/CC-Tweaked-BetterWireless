@@ -293,6 +293,48 @@ describe("The cell program", function()
             return phone
         end
 
+        it("sets the time zone from the network's, or by hand", function()
+            local phone = fake_phone()
+            local zone = 0
+            phone.info.auto_time_zone = true
+            stub(net.cell, "setAutoTimeZone", function(enabled)
+                phone.calls[#phone.calls + 1] = { "setAutoTimeZone", enabled }
+                phone.info.auto_time_zone = enabled
+                return true
+            end)
+            stub(os, "getTimeZone", function() return zone end)
+            stub(os, "setTimeZone", function(hours)
+                phone.calls[#phone.calls + 1] = { "setTimeZone", hours }
+                zone = hours or 0
+            end)
+            stub(os, "time", function() return 13.5 end)
+            local function run(args) return capture("/rom/programs/net/cell.lua " .. args) end
+
+            expect(run("timezone")):matches {
+                ok = true, error = "",
+                output = "The time zone is UTC+00:00. It's set from the network's, once the network says one.\nThe time is 13:30.\n",
+            }
+            phone.info.network_time_zone, zone = 1, 1
+            expect(run("timezone").output):str_match("^The time zone is UTC%+01:00, from the network's%.\n")
+
+            -- By hand, it stays as it's set.
+            expect(run("timezone +5:45").output):str_match(
+                "^The time zone is UTC%+05:45, chosen by hand%. 'cell timezone auto' sets it from the network's%.\n"
+            )
+            expect(run("timezone UTC-12")):matches { ok = true, error = "" }
+            for _, bad in ipairs { "UTC+15", "-12.5", "soon" } do
+                expect(run("timezone " .. bad)):describe(bad):matches {
+                    ok = true, output = "",
+                    error = "Expected a time zone from UTC-12:00 to UTC+14:00, such as UTC+1 or +5:30, or 'auto'.\n",
+                }
+            end
+            expect(run("timezone auto").output):str_match("^The time zone is UTC%-12:00, from the network's%.\n")
+            expect(phone.calls):same {
+                { "setAutoTimeZone", false }, { "setTimeZone", 5.75 }, { "setAutoTimeZone", false }, { "setTimeZone", -12 },
+                { "setAutoTimeZone", true },
+            }
+        end)
+
         it("lists the networks", function()
             local phone = fake_phone()
             expect(capture("/rom/programs/net/cell.lua networks"))

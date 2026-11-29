@@ -34,6 +34,7 @@ local function usage()
     print(name .. " rename <network>")
     print(name .. " spectrum [<carrier>...|none]")
     print(name .. " beacon [seconds]")
+    print(name .. " timezone [<offset>|none]")
     print(name .. " dns [<server>[,<server>...]|none]")
     print(name .. " domain [<domain>|none]")
     print(name .. " hostnames [<server> [zone]|none]")
@@ -102,7 +103,8 @@ end
 
 local known = {
     status = 1, log = 1, add = 1, subscribers = 1, remove = 1, set = 1, cells = 1, allow = 1, deny = 1, networks = 1,
-    network = 1, numbers = 1, rename = 1, spectrum = 1, beacon = 1, dns = 1, domain = 1, hostnames = 1, stop = 1, restart = 1,
+    network = 1, numbers = 1, rename = 1, spectrum = 1, beacon = 1, timezone = 1, dns = 1, domain = 1, hostnames = 1,
+    stop = 1, restart = 1,
     -- As older versions had them: they show or change agreements with other networks, as 'network' does.
     roaming = 1, carry = 1, uncarry = 1, partner = 1, peers = 1, peer = 1, unpeer = 1,
 }
@@ -514,6 +516,32 @@ function commands.beacon(seconds)
     if seconds and not interval then return usage() end
     local reply = request({ op = "beacon", interval = interval })
     print(("Cells send system information every %s seconds."):format(reply.interval))
+end
+
+-- See or set the time zone this network's cells say, which phones set their clocks by: such as UTC+1, +5:30 or -3.5,
+-- or "none".
+function commands.timezone(value, extra)
+    if extra then return usage() end
+    local time_zones = require "cc.internal.time_zones"
+    local reply
+    if value == nil then
+        reply = request({ op = "time_zone" })
+    elseif value:lower() == "none" then
+        reply = request({ op = "time_zone", time_zone = false })
+    else
+        local hours = time_zones.parse(value)
+        if not hours then error(time_zones.RULE .. ".", 0) end
+        reply = request({ op = "time_zone", time_zone = time_zones.minutes_of(hours) })
+    end
+    local zone = reply.time_zone
+    if zone then
+        local place = time_zones.place_of(zone / 60)
+        print(("Cells say the time zone is %s%s."):format(time_zones.format(zone / 60), place and " (" .. place .. ")" or ""))
+        print("Phones which set their time zone automatically use it.")
+    else
+        print("Cells say no time zone: phones keep the one they have.")
+    end
+    if value then print("Cells connected now change at once.") end
 end
 
 -- See or set the DNS servers this network's phones are given: one or more addresses, separated by commas or spaces,

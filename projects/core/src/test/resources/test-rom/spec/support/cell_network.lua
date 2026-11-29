@@ -181,7 +181,7 @@ along a line (computers 11 and up), all on a wired backhaul with a server (compu
     join? = table, name? = string, core_id? = number, core_host? = number, cell_base? = number, prefix? = string,
     core_is_cell? = boolean, numbers? = string, carriers? = { string... }, interval? = number,
     bands? = table, services? = { string... }, names? = { string... }, standby? = { boolean... },
-    override? = { boolean... }, dns? = { string... }, domain? = string, hostnames? = table,
+    override? = { boolean... }, dns? = { string... }, domain? = string, hostnames? = table, time_zone? = number,
 } options Another operator to share the air, the backhaul and the server with; this network's name; its core's ID
 and the last part of its address; the number its cells' IDs (and addresses) start after; its phones' network; whether
 its first cell is on the core's computer; its number prefix; its carriers, by name (such as `"b20/1"`); how often its
@@ -190,7 +190,8 @@ computer with a cell on each: `towers[i].towers` has each cell's tower, by the c
 first's); each cell's service, by its index (`"sms"` for one which only carries messages); each cell site's name, by
 its index; and whether each cell stands
 by, off the air, until `setup.confirm_cell` confirms its bands, by its index; whether each may be on carriers its
-networks don't have; the DNS servers and domain its core gives phones; and where it registers their names.
+networks don't have; the DNS servers and domain its core gives phones; where it registers their names; and the time
+zone its cells say, in minutes ahead of UTC.
 @treturn table The operator.
 ]]
 local function operator(cell_positions, options)
@@ -301,7 +302,7 @@ local function operator(cell_positions, options)
     files.write_table(fs.combine(dir, "config"), {
         network = name, prefix = prefix, number_prefix = options.numbers, spectrum = spectrum,
         beacon_interval = options.interval or 1, dns = options.dns, domain = options.domain,
-        hostnames = options.hostnames,
+        hostnames = options.hostnames, time_zone = options.time_zone,
     })
     files.write_table(fs.combine(dir, "cells"), allowed)
 
@@ -359,7 +360,7 @@ local function operator(cell_positions, options)
             end
             return tower:add_network(welcome.network, {
                 certificate = welcome.certificate, core = ip(welcome.core), tunnel_key = welcome.tunnel_key,
-                control = control, carriers = welcome.carriers,
+                control = control, carriers = welcome.carriers, time_zone = welcome.time_zone,
             })
         end
     end
@@ -615,6 +616,7 @@ local function operator(cell_positions, options)
             on_message = phone_options.on_message, on_activated = phone_options.on_activated,
             on_sent = phone_options.on_sent, partners = phone_options.partners, selection = phone_options.selection,
             on_partners = phone_options.on_partners, bands = phone_options.bands, pinned = phone_options.pinned,
+            on_time_zone = phone_options.on_time_zone,
         }
         return phone, stack
     end

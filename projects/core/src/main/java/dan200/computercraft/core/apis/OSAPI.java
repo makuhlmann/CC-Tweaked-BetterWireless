@@ -177,8 +177,8 @@ public class OSAPI implements ILuaAPI {
     }
 
     /**
-     * Sets an alarm that will fire at the specified {@linkplain #time(IArguments) in-game time}.
-     * When it fires, an {@code alarm} event will be added to the event queue with the
+     * Sets an alarm that will fire at the specified {@linkplain #time(IArguments) in-game time}, in this computer's
+     * time zone (see [`os.setTimeZone`]). When it fires, an {@code alarm} event will be added to the event queue with the
      * ID returned from this function as the first parameter.
      *
      * @param time The time at which to fire the alarm, in the range [0.0, 24.0).
@@ -316,8 +316,8 @@ public class OSAPI implements ILuaAPI {
      * Returns the current time depending on the string passed in. This will
      * always be in the range [0.0, 24.0).
      * <p>
-     * * If called with {@code ingame}, the current world time will be returned.
-     * This is the default if nothing is passed.
+     * * If called with {@code ingame}, the current world time will be returned, in this computer's time zone (see
+     * [`os.setTimeZone`]). This is the default if nothing is passed.
      * * If called with {@code utc}, returns the hour of the day in UTC time.
      * * If called with {@code local}, returns the hour of the day in the
      * timezone the server is located in.
@@ -359,7 +359,7 @@ public class OSAPI implements ILuaAPI {
      * Returns the day depending on the locale specified.
      * <p>
      * * If called with {@code ingame}, returns the number of days since the
-     * world was created. This is the default.
+     * world was created, in this computer's time zone (see [`os.setTimeZone`]). This is the default.
      * * If called with {@code utc}, returns the number of days since 1 January
      * 1970 in the UTC timezone.
      * * If called with {@code local}, returns the number of days since 1
@@ -386,7 +386,7 @@ public class OSAPI implements ILuaAPI {
      * Returns the number of milliseconds since an epoch depending on the locale.
      * <p>
      * * If called with {@code ingame}, returns the number of *in-game* milliseconds since the
-     * world was created. This is the default.
+     * world was created, in this computer's time zone (see [`os.setTimeZone`]). This is the default.
      * * If called with {@code utc}, returns the number of milliseconds since 1
      * January 1970 in the UTC timezone.
      * * If called with {@code local}, returns the number of milliseconds since 1

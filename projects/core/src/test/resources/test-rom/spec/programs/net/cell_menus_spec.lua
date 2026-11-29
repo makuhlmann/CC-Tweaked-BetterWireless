@@ -962,6 +962,16 @@ describe("The menus of celld and cellcore", function()
                 status.interval = message.interval
                 return { interval = message.interval }
             end
+            function answers.time_zone(message)
+                local zone = message.time_zone
+                if zone ~= nil then
+                    if zone ~= false and (zone % 15 ~= 0 or zone < -720 or zone > 840) then
+                        return nil, "A time zone is whole quarter hours from UTC-12:00 to UTC+14:00, such as UTC+01:00 or +5:30"
+                    end
+                    status.time_zone = zone or nil
+                end
+                return { time_zone = status.time_zone }
+            end
             function answers.dns(message)
                 if type(message.servers) == "table" then
                     for _, server in ipairs(message.servers) do
@@ -1476,6 +1486,54 @@ describe("The menus of celld and cellcore", function()
                     expect(app.chosen()):str_match("^Number prefix +555$")
                     expect(app.says("Number prefix: 555.")):eq(true)
                 end)
+            end)
+        end)
+
+        it("sets the time zone the network's cells say, from a list of the world's", function()
+            local core = fake_core()
+            configured(true, function()
+                run({ "cellcore" }, {}, function(app)
+                    app.choose("Network settings")
+                    expect(select(2, app.find("Time zone"))):str_match("^Time zone +none$")
+                    app.choose("Time zone")
+                    expect(app.line(1)):str_match("^Choose a time zone +1/39$")
+                    -- None, to begin with: chosen, and marked.
+                    expect(app.chosen()):eq(" * None")
+                    app.choose("UTC+05:45 Kathmandu")
+                    expect(core.asked[1]):same { op = "time_zone", time_zone = 345 }
+                    expect(app.chosen()):str_match("^Time zone +UTC%+05:45$")
+                    expect(app.says("Cells say the time zone is UTC+05:45.")):eq(true)
+
+                    -- It opens where it is, and None takes it away.
+                    app.key(keys.enter)
+                    expect(app.chosen()):eq(" * UTC+05:45 Kathmandu")
+                    app.choose("None")
+                    expect(core.asked[2]):same { op = "time_zone", time_zone = false }
+                    expect(app.chosen()):str_match("^Time zone +none$")
+                    expect(app.says("Cells say no time zone.")):eq(true)
+                end)
+            end)
+
+            -- From the shell too.
+            core = fake_core()
+            configured(true, function()
+                expect(capture("cellcore", "timezone").output):eq("Cells say no time zone: phones keep the one they have.\n")
+                expect(capture("cellcore", "timezone", "UTC+1").output):eq(
+                    "Cells say the time zone is UTC+01:00 (Berlin).\nPhones which set their time zone automatically use it.\n"
+                    .. "Cells connected now change at once.\n"
+                )
+                expect(capture("cellcore", "timezone", "-3:30").output):str_match("^Cells say the time zone is UTC%-03:30 %(St%. John's%)%.")
+                expect(capture("cellcore", "timezone", "5.2")):matches {
+                    ok = false, error = "A time zone is whole quarter hours from UTC-12:00 to UTC+14:00, such as UTC+01:00 or +5:30\n",
+                }
+                expect(capture("cellcore", "timezone", "soon")):matches {
+                    ok = false, error = "A time zone is whole quarter hours from UTC-12:00 to UTC+14:00, such as UTC+01:00 or +5:30.\n",
+                }
+                expect(capture("cellcore", "timezone", "none").output):str_match("^Cells say no time zone")
+                expect(core.asked):same {
+                    { op = "time_zone" }, { op = "time_zone", time_zone = 60 }, { op = "time_zone", time_zone = -210 },
+                    { op = "time_zone", time_zone = 312 }, { op = "time_zone", time_zone = false },
+                }
             end)
         end)
 

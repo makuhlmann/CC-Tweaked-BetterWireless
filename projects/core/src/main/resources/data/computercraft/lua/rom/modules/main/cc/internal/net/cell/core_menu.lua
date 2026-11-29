@@ -20,6 +20,7 @@ local files = require "cc.internal.net.files"
 local common = require "cc.internal.net.cell.common"
 local menu = require "cc.internal.net.cell.menu"
 local carrier_menu = require "cc.internal.net.cell.carrier_menu"
+local time_zones = require "cc.internal.time_zones"
 
 local CONFIG = "/.cell/config"
 
@@ -135,6 +136,8 @@ local function status_lines(status)
     ))
     local carriers = status.spectrum or {}
     say(carriers[1] and "Carriers: " .. table.concat(carriers, ", ") or "No carriers: cells stay off the air.")
+    -- The time zone cells say, if they say one.
+    if common.is_time_zone(status.time_zone) then say("Time zone: " .. time_zones.format(status.time_zone / 60)) end
     -- What phones look names up with, if the network gives them anything.
     local dns = status.dns or {}
     if dns[1] or status.domain then
@@ -914,6 +917,13 @@ local function run(options)
                         text = "System information", id = "beacon",
                         tail = { { ("every %s seconds"):format(tostring(status.interval)), colours.lightGrey } },
                     },
+                    {
+                        text = "Time zone", id = "time_zone",
+                        tail = { {
+                            common.is_time_zone(status.time_zone) and time_zones.format(status.time_zone / 60) or "none",
+                            colours.lightGrey,
+                        }, },
+                    },
                     { text = "Number prefix", tail = { { status.number_prefix or "none", colours.lightGrey } }, id = "numbers" },
                     {
                         text = "DNS servers", id = "dns",
@@ -967,6 +977,22 @@ local function run(options)
                             local reply, err = request({ op = "beacon", interval = interval })
                             if not reply then return tostring(err) end
                             say(("System information: every %s seconds."):format(tostring(reply.interval)))
+                            return nil
+                        end,
+                    }
+                elseif item.id == "time_zone" then
+                    local zone = common.is_time_zone(status.time_zone) and status.time_zone / 60 or nil
+                    menu.time_zone_screen {
+                        title = "Choose a time zone", current = zone, none = "None",
+                        note = "Cells say it, and phones set their clocks by it.",
+                        choose = function(hours)
+                            local reply, err = request({
+                                op = "time_zone", time_zone = hours and time_zones.minutes_of(hours) or false,
+                            })
+                            if not reply then return tostring(err) end
+                            say(common.is_time_zone(reply.time_zone)
+                                and ("Cells say the time zone is %s."):format(time_zones.format(reply.time_zone / 60))
+                                or "Cells say no time zone.")
                             return nil
                         end,
                     }

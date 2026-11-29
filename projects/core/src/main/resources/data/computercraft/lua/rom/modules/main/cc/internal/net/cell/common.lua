@@ -15,6 +15,7 @@ local codec = require "cc.net.codec"
 local bands = require "cc.internal.net.bands"
 local certificate = require "cc.internal.net.certificate"
 local message = require "cc.internal.net.message"
+local time_zones = require "cc.internal.time_zones"
 
 --- The frame type for everything between phones and cells.
 local FRAME = "cell"
@@ -84,11 +85,13 @@ the cell's network uses. Version 5 lets one computer run cells on several carrie
 each is a cell of its own to phones, with an ID of its own (see [`carrier_cell`]), so nothing changes on the air, and
 the computer and its core say which of its cells each control message is about. Version 6 lets a cell site say its
 name in system information, signed with the rest of the cell's part. Version 7 lets a network's name have spaces and
-punctuation (see [`is_network`]): older phones don't take such a network for one. Whoever is newer knows
+punctuation (see [`is_network`]): older phones don't take such a network for one. Version 8 lets a network say its time
+zone in system information, signed with the rest of that network's part (see [`is_time_zone`]): older phones don't
+believe the system information of a network which says one. Whoever is newer knows
 whether it can still talk to the other, so a computer which hears a newer version only notes it: a phone says the
 network is newer than it is while it can't find a cell it can use, and a core logs it.
 ]]
-local VERSION = 7
+local VERSION = 8
 
 --- Whether another computer says it speaks a newer version than we do.
 --
@@ -395,6 +398,15 @@ local function is_site_name(value)
         and not value:find("^ ") and not value:find(" $")
 end
 
+--[[- Whether a value could be a network's time zone, which its cells say in their system information, and phones set
+their clocks by: a whole number of minutes ahead of UTC, in quarter hours, from UTC-12:00 to UTC+14:00, as every real
+one is (see `cc.internal.time_zones`).
+
+@param value The value, which may be anything.
+@treturn boolean Whether it could be.
+]]
+local is_time_zone = time_zones.is_zone
+
 --[[- Check a cell's path: the relays its backhaul goes through, as a list of their IDs. The core may send a cell one
 longer than [`MAX_PATH`], to say it's too far from the core to serve.
 
@@ -414,7 +426,7 @@ local function signed_fields(sib, entry)
     return {
         network = entry.network, cell = sib.cell, area = sib.area, load = sib.load, time = sib.time, path = entry.path,
         ul = sib.ul, interval = sib.interval, pos = sib.pos, service = sib.service, name = sib.name,
-        carriers = entry.carriers,
+        carriers = entry.carriers, tz = entry.tz,
     }
 end
 
@@ -425,14 +437,17 @@ key.
 @tparam {
     cell = number, area = number, load = number, time = number, sign = function(data:string):string,
     ul = number, interval = number, pos? = { number, number, number }, service? = string, name? = string,
-    networks? = { { network = string, certificate = string, path? = { number... }, carriers? = { number... } }... },
-    network? = string, certificate? = string, path? = { number... }, carriers? = { number... },
+    networks? = {
+        { network = string, certificate = string, path? = { number... }, carriers? = { number... }, time_zone? = number }...
+    },
+    network? = string, certificate? = string, path? = { number... }, carriers? = { number... }, time_zone? = number,
 } options The cell's ID, tracking area and how busy it is (from 0 to 1); the time, as `os.epoch("utc")` gives; a way
 to sign with the cell's key; the channel phones reach the cell on, and how often it sends system information, in
 seconds; where the cell is, if it says; what it offers phones, if not everything (`"sms"`: only messages); its site's
 name, if it has one (see [`is_site_name`]); and the networks it serves, each with its name, the cell's certificate from its operator, the relays the cell's backhaul to its
-core goes through, nearest first, if it's a relay, and the carriers that network's cells use, by their beacon channels.
-A cell of one network may give that network's `network`, `certificate`, `path` and `carriers` instead.
+core goes through, nearest first, if it's a relay, the carriers that network's cells use, by their beacon channels, and
+its time zone, if it says one (see [`is_time_zone`]). A cell of one network may give that network's `network`,
+`certificate`, `path`, `carriers` and `time_zone` instead.
 @tparam[opt] table last What this gave last time, as its second result: if the system information would say the same
 again, apart from the time, and what was signed then isn't [`SIB_RESIGN`] old, that's given again, as it was, without
 signing anything.
@@ -441,7 +456,10 @@ signing anything.
 ]]
 local function make_sib(options, last)
     local networks = options.networks or {
-        { network = options.network, certificate = options.certificate, path = options.path, carriers = options.carriers },
+        {
+            network = options.network, certificate = options.certificate, path = options.path, carriers = options.carriers,
+            time_zone = options.time_zone,
+        },
     }
     local sib = {
         op = "sib", v = VERSION, cell = options.cell, area = options.area, load = options.load, time = options.time,
@@ -451,7 +469,8 @@ local function make_sib(options, last)
     for i, entry in ipairs(networks) do
         local path = entry.path and #entry.path > 0 and entry.path or nil
         local carriers = entry.carriers and #entry.carriers > 0 and entry.carriers or nil
-        sib.networks[i] = { network = entry.network, path = path, carriers = carriers, cert = entry.certificate }
+        local tz = is_time_zone(entry.time_zone) and entry.time_zone or nil
+        sib.networks[i] = { network = entry.network, path = path, carriers = carriers, cert = entry.certificate, tz = tz }
     end
 
     -- Everything that's signed but the time, which is the same while nothing else changes.
@@ -477,8 +496,9 @@ and its position, service and site's name if it gives them) must be fit to use t
 
 @param sib The system information, which may be anything.
 @tparam number sender The ID of the computer which sent it.
-@treturn { { network = string, path? = table, carriers? = table, cert = any, sig = any }... }|nil The networks, or
-`nil` if it isn't system information from that computer.
+@treturn { { network = string, path? = table, carriers? = table, tz = any, cert = any, sig = any }... }|nil The
+networks, or `nil` if it isn't system information from that computer. A network's time zone (`tz`) is as it was sent,
+which is signed so: whoever uses it checks it's one (see [`is_time_zone`]). A newer cell may say one which isn't.
 ]]
 local function sib_networks(sib, sender)
     if type(sib) ~= "table" or sib.cell ~= sender or type(sib.area) ~= "number" or type(sib.load) ~= "number"
@@ -496,7 +516,10 @@ local function sib_networks(sib, sender)
             and (entry.path == nil or is_path(entry.path)) and (entry.carriers == nil or is_carriers(entry.carriers)) then
             -- A name with spaces at its ends is taken without them, as its core named it: no core names one so.
             if name ~= entry.network then
-                entry = { network = name, path = entry.path, carriers = entry.carriers, cert = entry.cert, sig = entry.sig }
+                entry = {
+                    network = name, path = entry.path, carriers = entry.carriers, tz = entry.tz, cert = entry.cert,
+                    sig = entry.sig,
+                }
             end
             seen[name] = true
             result[#result + 1] = entry
@@ -755,6 +778,7 @@ return {
     is_domain = is_domain,
     is_path = is_path,
     is_interval = is_interval,
+    is_time_zone = is_time_zone,
     is_uplink = is_uplink,
     is_carriers = is_carriers,
     is_wants = is_wants,

@@ -549,6 +549,132 @@ function os.reboot()
     end
 end
 
+-- The in-game clock, in this computer's time zone: the os.time_zone setting, in hours ahead of the world's own clock,
+-- which os.setTimeZone sets and keeps. os.time, os.day, os.epoch and os.setAlarm all take it.
+local timeZoneSetting = "os.time_zone"
+local nativeTime, nativeDay, nativeEpoch, nativeSetAlarm = os.time, os.day, os.epoch, os.setAlarm
+
+local function timeZone()
+    -- (The settings API is loaded after this, and what's in a setting may be anything.)
+    local zone = settings and settings.get(timeZoneSetting)
+    if type(zone) ~= "number" or zone ~= zone or zone < -12 or zone > 14 then return 0 end
+    return zone
+end
+
+-- Whether the in-game clock was asked for, which the time zone shifts, rather than real time or a date to convert.
+local function inGame(locale)
+    return locale == nil or type(locale) == "string" and locale:lower() == "ingame"
+end
+
+-- Call a native function, and raise what it raises where its caller was called from, as it would have been. What it
+-- raises says it was raised here: on the line which called it, which `where` is (so the two must share a line).
+local function callNative(fn, value)
+    local ok, result = pcall(fn, value) local _, where = pcall(error, "", 2)
+    if ok then return result end
+    if type(result) == "string" then
+        if result:sub(1, #where) == where then
+            result = result:sub(#where + 1)
+        elseif result:sub(1, 7) == "pcall: " then
+            result = result:sub(8)
+        end
+    end
+    error(result, 3)
+end
+
+-- The in-game day and time, shifted by the time zone: read together, so they agree at midnight.
+local function inGameNow(zone)
+    local day, time = nativeDay("ingame"), nativeTime("ingame")
+    local again = nativeDay("ingame")
+    if again ~= day then day, time = again, nativeTime("ingame") end
+    time = time + zone
+    local days = math.floor(time / 24)
+    day, time = day + days, time - days * 24
+    if time >= 24 then day, time = day + 1, 0 end
+    return day, time
+end
+
+-- (Natives' results are kept in a local, and then returned: a tail call wouldn't leave the caller where its errors
+-- should be raised.)
+function os.time(locale)
+    local zone = timeZone()
+    if zone == 0 or not inGame(locale) then
+        local result = callNative(nativeTime, locale)
+        return result
+    end
+    local _, time = inGameNow(zone)
+    return time
+end
+
+function os.day(locale)
+    local zone = timeZone()
+    if zone == 0 or not inGame(locale) then
+        local result = callNative(nativeDay, locale)
+        return result
+    end
+    return (inGameNow(zone))
+end
+
+function os.epoch(locale)
+    local zone = timeZone()
+    if zone == 0 or not inGame(locale) then
+        local result = callNative(nativeEpoch, locale)
+        return result
+    end
+    return nativeEpoch("ingame") + math.floor(zone * 3600000 + 0.5)
+end
+
+function os.setAlarm(time)
+    local zone = timeZone()
+    if zone == 0 then
+        local result = callNative(nativeSetAlarm, time)
+        return result
+    end
+    expect(1, time, "number")
+    if time ~= time or time < 0 or time >= 24 then error("Number out of range", 2) end
+    -- The same moment on the world's own clock.
+    local worldTime = (time - zone) % 24
+    if worldTime >= 24 then worldTime = 0 end
+    return nativeSetAlarm(worldTime)
+end
+
+function os.getTimeZone()
+    return timeZone()
+end
+
+-- Keep the time zone in .settings, leaving other settings in the file as they are: one which a program changed but
+-- didn't save stays unsaved.
+local function saveTimeZone(zone)
+    local saved = {}
+    if fs.exists(".settings") then
+        local file = fs.open(".settings", "r")
+        local text = file and file.readAll()
+        if file then file.close() end
+        saved = text and textutils.unserialize(text)
+        -- A file which can't be read is written afresh, as settings.save does.
+        if type(saved) ~= "table" then return settings.save(".settings") end
+    end
+    saved[timeZoneSetting] = zone
+    local file = fs.open(".settings", "w")
+    if not file then return false end
+    file.write(textutils.serialize(saved))
+    file.close()
+    return true
+end
+
+function os.setTimeZone(zone)
+    expect(1, zone, "number", "nil")
+    if zone ~= nil and (zone ~= zone or zone < -12 or zone > 14) then
+        error("A time zone is from -12 to 14 hours", 2)
+    end
+    if zone == 0 then zone = nil end
+    if zone == nil then
+        settings.unset(timeZoneSetting)
+    else
+        settings.set(timeZoneSetting, zone)
+    end
+    saveTimeZone(zone)
+end
+
 local bAPIError = false
 
 local function load_apis(dir)
@@ -688,6 +814,11 @@ settings.define("shell.autocomplete_hidden", {
     default = false,
     description = [[Autocomplete hidden files and folders (those starting with ".").]],
     type = "boolean",
+})
+settings.define("os.time_zone", {
+    default = 0,
+    description = [[The computer's time zone: how many hours its in-game clock (os.time, os.day, os.epoch and os.setAlarm) is ahead of the world's own, from -12 to 14. A phone sets it from its network's cells, unless told not to.]],
+    type = "number",
 })
 
 if term.isColour() then

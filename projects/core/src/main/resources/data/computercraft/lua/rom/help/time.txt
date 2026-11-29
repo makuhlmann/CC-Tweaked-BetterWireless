@@ -1,1 +1,1 @@
-time prints the current time of day.
+time prints the current time of day, in the computer's time zone (see "help os").

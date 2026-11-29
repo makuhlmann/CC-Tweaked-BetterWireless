@@ -133,9 +133,14 @@ describe("Cellular networks", function()
         forged.time = now + 2500
         expect({ check(forged, now + 2500) }):same { nil, "bad signature" }
         expect(verified):eq(5)
+        -- Nor with a time zone the network didn't say.
+        forged = sib(now + 1000)
+        forged.networks[1].tz = 60
+        expect({ check(forged, now + 2500) }):same { nil, "bad signature" }
+        expect(verified):eq(6)
         -- And the one which checked out still needn't be checked again.
         expect(check(sib(now + 1000), now + 3000)):eq(true)
-        expect(verified):eq(5)
+        expect(verified):eq(6)
         -- Once the certificate has expired, it's checked again, and refused.
         expect({ check(sib(now + 61000), now + 61000) }):same { nil, "certificate has expired" }
     end)
@@ -172,7 +177,7 @@ describe("Cellular networks", function()
         for _, change in ipairs {
             { load = 1 / 32 }, { area = 2 }, { ul = 8321 }, { interval = 2 }, { pos = { 1, 2, 3 } }, { service = "sms" },
             { name = "HILL" }, { certificate = "d" }, { path = { 8 } }, { path = {} }, { carriers = { 8350 } },
-            { network = "BETA" }, { cell = 6 },
+            { time_zone = 60 }, { network = "BETA" }, { cell = 6 },
         } do
             change.time = base.time + 2000
             local before = signed

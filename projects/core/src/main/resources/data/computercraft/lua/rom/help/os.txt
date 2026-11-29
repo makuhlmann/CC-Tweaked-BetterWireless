@@ -17,8 +17,12 @@ os.day( [source] )
 os.epoch( [source] )
 os.setAlarm( time )
 os.cancelAlarm( token )
+os.setTimeZone( hours )
+os.getTimeZone()
 os.shutdown()
 os.reboot()
+
+os.setTimeZone( hours ) shifts the in-game clock (os.time, os.day, os.epoch and os.setAlarm) by that many hours, from -12 to 14, such as 1 for UTC+01:00 or 5.5 for UTC+05:30, and keeps it in the os.time_zone setting, from when the computer starts too. A phone sets it from its network's (see "help cell").
 
 Events emitted by the os API:
 "timer" when a timeout started by os.startTimer() completes. Argument is the token returned by os.startTimer().

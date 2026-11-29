@@ -1629,6 +1629,9 @@ cell = {
      - `selection`: `"auto"`, or the only network it has been told to use (see `net.cell.setNetwork`);
      - `bands` and `pinned`: the only bands it may use, by name, and the ID of the only cell, if it was told (see
        `net.cell.setBands` and `net.cell.pinCell`);
+     - `auto_time_zone`: whether the phone sets the computer's time zone from its network's (see
+       `net.cell.setAutoTimeZone`), and `network_time_zone`: the time zone its network says through the cell it uses,
+       in hours ahead of UTC (as [`os.setTimeZone`] takes it), if it says one;
      - `newer`: whether it heard a cell (or core) lately which speaks a newer version of the network than it does,
        which may be why a phone which is searching finds no cell it can use;
      - `unread`: how many messages haven't been read;
@@ -1887,6 +1890,26 @@ cell = {
         return cellular().transmitPower()
     end,
 
+    --[[- Say whether the phone sets the computer's time zone (see [`os.setTimeZone`]) from its network's, as it does
+    unless it's told not to.
+
+    A network may say its time zone, which its cells send with their system information (`cellcore timezone`). A
+    phone which sets its time zone automatically takes it each time it attaches, or moves to another cell where its
+    network says one, and whenever the network says another: [`os.time`] then says the time there. Where the network
+    says none, the time zone stays as it was. Told not to, the phone leaves the time zone as it's set, by hand or with
+    [`os.setTimeZone`]. This is kept, from when the computer starts too.
+
+    `net.cell.info` says whether it's on (`auto_time_zone`), and the network's time zone (`network_time_zone`).
+
+    @tparam boolean enabled Whether to set it automatically. Turned on, the phone takes its network's at once, if
+    it says one.
+    @treturn true Once it's set.
+    ]]
+    setAutoTimeZone = function(enabled)
+        expect(1, enabled, "boolean")
+        return cellular().setAutoTimeZone(enabled)
+    end,
+
     --[[- Run a cell of a cellular network on this computer, in the background, from now on (also when the computer
     starts). It connects to the network's core, and if the core hasn't allowed this computer yet, waits until it does.
     This is for the `celld` program.
@@ -2062,8 +2085,8 @@ cell = {
     with this computer's fingerprint, to show whoever can allow it. Unless it returns `false`, this function then waits
     until the core allows this computer, refuses it, or gives up (after ten minutes). Without it, there's no waiting.
     @treturn[1] table The manager, with a method for each thing a core can be asked (`status`, `log`, `add`, `remove`,
-    `set`, `allow`, `deny`, `carry`, `uncarry`, `rename`, `beacon`, `dns`, `hostnames`, `stop`, `restart`), `request`
-    for anything else, and `close`.
+    `set`, `allow`, `deny`, `carry`, `uncarry`, `rename`, `beacon`, `timeZone`, `dns`, `hostnames`, `stop`,
+    `restart`), `request` for anything else, and `close`.
     Its `network` field is the network's name.
     @treturn[2] nil If the core can't be managed from here.
     @treturn[2] string Why not.

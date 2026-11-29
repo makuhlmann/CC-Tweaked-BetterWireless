@@ -94,7 +94,8 @@ and its key (as hexadecimal digits), and a way to get a key's fingerprint; the c
 digits, which each core certifies; a way to connect securely to a core's control port; a way to have the cell serve a
 network, given what its core said (the cell's `id`, `network`, `certificate`, `tunnel_key`, `core`, `area`, the `carrier`
 and `ul` channel the cell is on, the `interval`, whether it was set for this cell (`fixed_interval`) and what the core said
-(`core_interval`), the network's `carriers`, and the cell's `pos`, `service` and `name`) and a function to send that core
+(`core_interval`), the network's `carriers` and `time_zone` (in minutes ahead of UTC, if it says one), and the cell's
+`pos`, `service` and `name`) and a function to send that core
 control messages, which returns something to give the core's messages to (`control`), to stop serving the network with
 (`stop`), and the cell's radio (`tower`, which `configure` changes); a way to wait; and a way to wake tasks waiting for
 something to change. A cell is on one carrier, whichever network it serves: the first core it reaches picks it, and it
@@ -354,6 +355,7 @@ function Service:serve(link, connection)
                 core = connection:getPeer(), area = options.area or 0,
                 carrier = cell.carrier, ul = cell.ul, interval = interval or reply.interval,
                 fixed_interval = interval ~= nil, core_interval = reply.interval, carriers = reply.carriers,
+                time_zone = common.is_time_zone(reply.time_zone) and reply.time_zone or nil,
                 pos = options.pos, service = options.service, name = options.name,
             }, to_core)
             cells[i] = { id = id, handle = handle }

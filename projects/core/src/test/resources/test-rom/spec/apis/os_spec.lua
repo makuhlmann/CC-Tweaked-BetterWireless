@@ -207,6 +207,146 @@ describe("The os library", function()
         end)
     end)
 
+    describe("os.setTimeZone", function()
+        -- Run a test, and leave the time zone and .settings as they were.
+        local function zoned(fn)
+            local before
+            if fs.exists(".settings") then
+                local file = fs.open(".settings", "r")
+                before = file.readAll()
+                file.close()
+            end
+            local ok, err = pcall(fn)
+            os.setTimeZone(nil)
+            settings.unset("test.unsaved")
+            if before then
+                local file = fs.open(".settings", "w")
+                file.write(before)
+                file.close()
+            else
+                fs.delete(".settings")
+            end
+            if not ok then error(err, 0) end
+        end
+
+        local function saved()
+            local file = fs.open(".settings", "r")
+            local value = textutils.unserialise(file.readAll())
+            file.close()
+            return value
+        end
+
+        it("is the world's own clock to begin with", function()
+            zoned(function()
+                expect(os.getTimeZone()):eq(0)
+                expect(settings.getDetails("os.time_zone")):matches { default = 0, type = "number" }
+            end)
+        end)
+
+        it("shifts the in-game time, day and epoch together", function()
+            zoned(function()
+                local time, day, epoch = os.time(), os.day(), os.epoch()
+                os.setTimeZone(5.5)
+                expect(os.getTimeZone()):eq(5.5)
+                expect(os.time()):eq((time + 5.5) % 24)
+                expect(os.day()):eq(day + math.floor((time + 5.5) / 24))
+                expect(os.epoch()):eq(epoch + 5.5 * 3600000)
+                for _, locale in ipairs { "ingame", "INGAME" } do
+                    expect(os.time(locale)):eq(os.time())
+                    expect(os.day(locale)):eq(os.day())
+                    expect(os.epoch(locale)):eq(os.epoch())
+                end
+
+                -- Behind the world's clock: the day before, at midnight.
+                os.setTimeZone(-3.5)
+                expect(os.time()):eq((time - 3.5) % 24)
+                expect(os.day()):eq(day + math.floor((time - 3.5) / 24))
+                expect(os.epoch()):eq(epoch - 3.5 * 3600000)
+                expect(os.day() * 86400000 + os.time() * 3600000):eq(os.epoch())
+
+                -- And back.
+                os.setTimeZone(nil)
+                expect({ os.time(), os.day(), os.epoch() }):same { time, day, epoch }
+            end)
+        end)
+
+        it("leaves real time and dates as they are", function()
+            zoned(function()
+                local date = { year = 2000, month = 10, day = 1, hour = 23, min = 12, sec = 17 }
+                local stamp, utc = os.time(date), os.day("utc")
+                os.setTimeZone(9)
+                expect(os.time(date)):eq(stamp)
+                expect(os.day("utc")):eq(utc)
+                expect(math.abs(os.epoch("utc") - os.epoch("local")) < 86400000):eq(true)
+                -- And says what's wrong as it did.
+                expect.error(os.time, "unknown"):eq("Unsupported operation")
+                expect.error(os.day, "unknown"):eq("Unsupported operation")
+                expect.error(os.epoch, "unknown"):eq("Unsupported operation")
+            end)
+        end)
+
+        it("is kept, without keeping settings a program didn't save", function()
+            zoned(function()
+                settings.set("test.unsaved", true)
+                os.setTimeZone(2)
+                expect(saved()["os.time_zone"]):eq(2)
+                expect(saved()["test.unsaved"]):eq(nil)
+                -- As the computer reads its settings when it starts.
+                settings.unset("os.time_zone")
+                expect(os.getTimeZone()):eq(0)
+                settings.load(".settings")
+                expect(os.getTimeZone()):eq(2)
+
+                -- None is kept as none.
+                for i = 1, 2 do
+                    os.setTimeZone(2)
+                    os.setTimeZone(i == 1 and 0 or nil)
+                    expect(os.getTimeZone()):eq(0)
+                    expect(saved()["os.time_zone"]):eq(nil)
+                end
+            end)
+        end)
+
+        it("is the setting, which may be set by hand", function()
+            zoned(function()
+                local time = os.time()
+                settings.set("os.time_zone", -2)
+                expect(os.getTimeZone()):eq(-2)
+                expect(os.time()):eq((time - 2) % 24)
+                -- What isn't a time zone counts as none.
+                for _, bad in ipairs { 40, -13, 0 / 0 } do
+                    settings.set("os.time_zone", bad)
+                    expect(os.getTimeZone()):eq(0)
+                    expect(os.time()):eq(time)
+                end
+            end)
+        end)
+
+        it("validates its argument", function()
+            zoned(function()
+                expect.error(os.setTimeZone, "1"):eq("bad argument #1 (number expected, got string)")
+                for _, bad in ipairs { 14.5, -12.25, 0 / 0, math.huge } do
+                    expect.error(os.setTimeZone, bad):eq("A time zone is from -12 to 14 hours")
+                end
+                os.setTimeZone(14)
+                os.setTimeZone(-12)
+                expect(os.getTimeZone()):eq(-12)
+            end)
+        end)
+
+        it("sets alarms by the time in the time zone", function()
+            zoned(function()
+                os.setTimeZone(5.5)
+                local alarm = os.setAlarm(6)
+                expect(type(alarm)):eq("number")
+                os.cancelAlarm(alarm)
+                expect.error(os.setAlarm, 24):eq("Number out of range")
+                expect.error(os.setAlarm, -0.5):eq("Number out of range")
+                expect.error(os.setAlarm, "6"):eq("bad argument #1 (number expected, got string)")
+            end)
+        end)
+    end)
+
     describe("os.loadAPI", function()
         it("validates arguments", function()
             expect.error(os.loadAPI, nil):eq("bad argument #1 (string expected, got nil)")
