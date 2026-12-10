@@ -83,6 +83,15 @@ final class MissingSections {
          * @return Whether it will be: {@code false} if we should ask again later.
          */
         boolean request(long chunk, int sectionY);
+
+        /**
+         * Note that the walk passed through a section of a loaded chunk, to keep it when the chunk unloads.
+         *
+         * @param chunk    The chunk.
+         * @param sectionY The section's Y.
+         */
+        default void readLive(long chunk, int sectionY) {
+        }
     }
 
     /** Each enclosed radio and the other end: {@code x, y, z} of each. */
@@ -166,6 +175,7 @@ final class MissingSections {
 
         private long lastChunk = Long.MAX_VALUE;
         private LevelSections.@Nullable ChunkSections lastSections;
+        private long lastLive = Long.MAX_VALUE;
 
         Walk(Lookup lookup, LongSet allowed, double cap, RadioEnvironment env, double[] ray) {
             this.lookup = lookup;
@@ -192,6 +202,11 @@ final class MissingSections {
             BlockRadioInfo info;
             if (lookup.isLoaded(chunkX, chunkZ)) {
                 info = lookup.loadedBlock(x, y, z);
+                var key = LevelSections.key(chunkX, y >> 4, chunkZ);
+                if (key != lastLive) {
+                    lastLive = key;
+                    lookup.readLive(ChunkPos.pack(chunkX, chunkZ), y >> 4);
+                }
             } else {
                 var sectionY = y >> 4;
                 var key = LevelSections.key(chunkX, sectionY, chunkZ);

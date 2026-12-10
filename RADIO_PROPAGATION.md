@@ -439,9 +439,13 @@ mustn't change a link's path, or it would come and go with them. If one of those
 trace (the cache was full), the trace guesses it as rock and doesn't count as complete, so the link keeps its last
 complete path instead (`LinkCache`).
 
-Sections are forgotten when their chunk unloads, as it may have changed while loaded, and read again (with what was just
-saved: the IO thread answers a scan from its pending writes) if a link needs them. A chunk which unloads while it's
-being read has what was read thrown away.
+When a chunk unloads, it may have changed while it was loaded, so what we knew of it is taken again from the chunk
+itself: the sections we knew, and those the walks above passed through while it was loaded (`readLive`, remembered
+for the last 16,384 chunks). So a phone riding through a tunnel, whose links to a cell behind it pass through the
+chunks it leaves, doesn't send them to disk as those chunks unload. Taking a section costs about as much as reading a
+block of each of its 4,096 blocks, on the server thread, and only for those few sections. Anything else is read again
+from disk if a link needs it (with what was just saved: the IO thread answers a scan from its pending writes). A chunk
+which unloads while it's being read has what was read thrown away.
 
 ### Distant Horizons
 

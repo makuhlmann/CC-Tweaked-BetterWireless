@@ -151,6 +151,53 @@ class LevelSectionsTest {
     }
 
     @Test
+    void keepsWhatLinksUseWhenAChunkUnloads() {
+        var sections = new LevelSections(new Pending(), 1024, () -> { });
+        // Known from before it loaded, and read live by a link while it was loaded.
+        sections.put(CHUNK, 2, ROCK);
+        sections.readLive(CHUNK, 3);
+        sections.readLive(CHUNK, 3);
+        sections.readLive(ChunkPos.pack(9, 9), 1);
+
+        var keep = sections.unloading(CHUNK);
+        assertEquals(IntSet.of(2, 3), keep);
+        assertNull(sections.get(CHUNK), "Forgotten until it's taken again");
+        assertEquals(0, sections.size());
+
+        var taken = new Int2ObjectOpenHashMap<SectionBlocks>();
+        taken.put(2, SectionBlocks.AIR);
+        taken.put(3, ROCK);
+        sections.putAll(CHUNK, taken);
+        var known = sections.get(CHUNK);
+        assertNotNull(known);
+        assertSame(SectionBlocks.AIR, known.get(2), "What it is now");
+        assertSame(ROCK, known.get(3));
+        assertEquals(2, sections.size());
+
+        // Once only: links read it again live if it loads again.
+        assertEquals(IntSet.of(2, 3), sections.unloading(CHUNK));
+        assertEquals(IntSet.of(), sections.unloading(CHUNK));
+    }
+
+    @Test
+    void aChunkTakenAsItUnloadsIsntOverwrittenByAnOlderRead() {
+        var reader = new Pending();
+        var sections = new LevelSections(reader, 1024, () -> { });
+        sections.request(CHUNK, 2);
+        sections.flush();
+        sections.readLive(CHUNK, 2);
+        sections.unloading(CHUNK);
+        var taken = new Int2ObjectOpenHashMap<SectionBlocks>();
+        taken.put(2, SectionBlocks.AIR);
+        sections.putAll(CHUNK, taken);
+
+        reader.answer(CHUNK, 2);
+        var known = sections.get(CHUNK);
+        assertNotNull(known);
+        assertSame(SectionBlocks.AIR, known.get(2));
+    }
+
+    @Test
     void forgetsTheLeastRecentlyUsedChunks() {
         var sections = new LevelSections(new Pending(), 4, () -> { });
         var a = ChunkPos.pack(0, 0);

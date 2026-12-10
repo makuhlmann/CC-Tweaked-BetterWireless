@@ -43,8 +43,10 @@ import java.util.function.Function;
  * {@link HeightSource#DISK}), and only those links ask for: a section is 16 blocks tall, and a chunk of a tall world has
  * over a hundred. Lookups and insertions may happen on any thread.
  * <p>
- * What we know of a chunk is forgotten when it unloads, as it may have changed while it was loaded. It's read again
- * (with what was just saved) if a link needs it.
+ * When a chunk unloads, what we know of it may have changed while it was loaded, so it's taken again from the chunk:
+ * the sections we knew, and those links from below the ground read while it was loaded (see {@link #readLive}). So a
+ * phone riding through a tunnel doesn't send the links behind it to disk for the chunks it leaves. The rest are read
+ * again (with what was just saved) if a link needs them.
  */
 final class LevelSections {
     private static final Logger LOG = LoggerFactory.getLogger(LevelSections.class);
@@ -54,6 +56,9 @@ final class LevelSections {
 
     /** How many chunks may be read (or waiting to be) at once. */
     static final int MAX_FETCHING = 64;
+
+    /** How many loaded chunks to remember the sections links read in. */
+    static final int MAX_LIVE_CHUNKS = 16384;
 
     private final Reader reader;
     private final Runnable onFetched;
@@ -75,6 +80,12 @@ final class LevelSections {
 
     /** The chunks being read which unloaded since we started: what's read may be older than what was saved. */
     private final LongOpenHashSet stale = new LongOpenHashSet();
+
+    /**
+     * The sections of loaded chunks which links from below the ground read lately, least recently first: those to keep
+     * when the chunk unloads. Guarded by {@code this}.
+     */
+    private final Long2ObjectLinkedOpenHashMap<IntSet> live = new Long2ObjectLinkedOpenHashMap<>();
 
     /**
      * Reads sections of a chunk.
@@ -276,7 +287,7 @@ final class LevelSections {
     }
 
     /**
-     * Remember a section's blocks, taken from a chunk as it unloads.
+     * Remember a section's blocks.
      *
      * @param chunk    The chunk.
      * @param sectionY The section's Y.
@@ -287,6 +298,54 @@ final class LevelSections {
         var map = new Int2ObjectOpenHashMap<@Nullable SectionBlocks>(existing == null || existing.unavailable ? Int2ObjectMaps.emptyMap() : existing.sections);
         map.put(sectionY, blocks);
         put(chunk, existing, new ChunkSections(map, false, System.currentTimeMillis()));
+    }
+
+    /**
+     * Note that a link from below the ground read a section of a loaded chunk, so we keep it when the chunk unloads.
+     *
+     * @param chunk    The chunk.
+     * @param sectionY The section's Y.
+     */
+    synchronized void readLive(long chunk, int sectionY) {
+        var ys = live.getAndMoveToLast(chunk);
+        if (ys == null) {
+            live.putAndMoveToLast(chunk, ys = new IntOpenHashSet(2));
+            if (live.size() > MAX_LIVE_CHUNKS) live.removeFirst();
+        }
+        ys.add(sectionY);
+    }
+
+    /**
+     * A chunk is unloading: forget what we know of it, as it may have changed while it was loaded, and say which of its
+     * sections to take from it again: those we knew, and those links read while it was loaded.
+     *
+     * @param chunk The chunk.
+     * @return The sections to take, by their section Y. These must be {@linkplain #putAll put back}.
+     */
+    synchronized IntSet unloading(long chunk) {
+        var ys = new IntOpenHashSet();
+        var read = live.remove(chunk);
+        if (read != null) ys.addAll(read);
+        var existing = chunks.remove(chunk);
+        if (existing != null) {
+            size -= existing.count();
+            if (!existing.unavailable) ys.addAll(existing.sections.keySet());
+        }
+        if (fetching.containsKey(chunk)) stale.add(chunk);
+        return ys;
+    }
+
+    /**
+     * Remember the sections taken from a chunk as it unloads, in place of anything we knew of it.
+     *
+     * @param chunk    The chunk.
+     * @param sections Its sections, by their section Y.
+     */
+    synchronized void putAll(long chunk, Int2ObjectMap<SectionBlocks> sections) {
+        if (sections.isEmpty()) return;
+        var map = new Int2ObjectOpenHashMap<@Nullable SectionBlocks>(sections.size());
+        for (var entry : Int2ObjectMaps.fastIterable(sections)) map.put(entry.getIntKey(), entry.getValue());
+        put(chunk, chunks.get(chunk), new ChunkSections(map, false, System.currentTimeMillis()));
     }
 
     private void put(long chunk, @Nullable ChunkSections existing, ChunkSections sections) {

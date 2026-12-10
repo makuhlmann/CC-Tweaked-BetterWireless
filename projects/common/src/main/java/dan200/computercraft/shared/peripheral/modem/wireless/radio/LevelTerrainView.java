@@ -103,6 +103,11 @@ final class LevelTerrainView implements TerrainView, MissingSections.Lookup {
         return sections != null && sections.request(chunk, sectionY);
     }
 
+    @Override
+    public void readLive(long chunk, int sectionY) {
+        if (sections != null) sections.readLive(chunk, sectionY);
+    }
+
     /**
      * Check whether we know anything about the given chunk.
      *

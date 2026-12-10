@@ -7,6 +7,7 @@ package dan200.computercraft.shared.peripheral.modem.wireless.radio;
 import dan200.computercraft.api.network.Packet;
 import dan200.computercraft.api.network.PacketReceiver;
 import dan200.computercraft.core.util.ThreadUtils;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
@@ -514,16 +515,29 @@ public final class RadioPropagationService {
     }
 
     /**
-     * Remember the heights of a chunk before it unloads, so we don't need to look them up again.
+     * Remember the heights of a chunk before it unloads, so we don't need to look them up again, and the blocks of any
+     * sections links from below the ground use.
      *
      * @param chunk The chunk which is being unloaded.
      */
     public void onChunkUnload(LevelChunk chunk) {
         if (!(chunk.getLevel() instanceof ServerLevel level)) return;
-        getHeights(level).put(chunk.getPos().pack(), ChunkHeights.of(chunk));
-        // Its blocks may have changed while it was loaded.
+        var pos = chunk.getPos().pack();
+        getHeights(level).put(pos, ChunkHeights.of(chunk));
+
+        // Its blocks may have changed while it was loaded: take those we know or links read again.
         var levelSections = sections.get(level.dimension());
-        if (levelSections != null) levelSections.forget(chunk.getPos().pack());
+        if (levelSections == null) return;
+        var keep = levelSections.unloading(pos);
+        if (keep.isEmpty()) return;
+        var taken = new Int2ObjectOpenHashMap<SectionBlocks>(keep.size());
+        for (var iterator = keep.iterator(); iterator.hasNext(); ) {
+            var y = iterator.nextInt();
+            if (y < chunk.getMinSectionY() || y > chunk.getMaxSectionY()) continue;
+            var section = chunk.getSection(chunk.getSectionIndexFromSectionY(y));
+            taken.put(y, section.hasOnlyAir() ? SectionBlocks.AIR : SectionBlocks.of(section.getStates()));
+        }
+        levelSections.putAll(pos, taken);
     }
 
     public void close() {

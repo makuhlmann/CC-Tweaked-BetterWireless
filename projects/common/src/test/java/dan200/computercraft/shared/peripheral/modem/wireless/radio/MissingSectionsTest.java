@@ -71,6 +71,11 @@ class MissingSectionsTest {
         }
 
         @Override
+        public void readLive(long chunk, int sectionY) {
+            sections.readLive(chunk, sectionY);
+        }
+
+        @Override
         public CompletableFuture<@Nullable Int2ObjectMap<@Nullable SectionBlocks>> read(int chunkX, int chunkZ, IntSet ys) {
             read.add(ChunkPos.pack(chunkX, chunkZ));
             if (unreadable) return CompletableFuture.completedFuture(null);
@@ -149,6 +154,8 @@ class MissingSectionsTest {
         }
         assertFalse(missing.allowed().contains(LevelSections.key(1, TUNNEL >> 4, 0)), "Loaded chunks are read live");
         assertEquals(1000 / 16 - 1, missing.allowed().size());
+        // And kept when they unload.
+        assertEquals(IntSet.of(TUNNEL >> 4), world.sections.unloading(ChunkPos.pack(1, 0)));
     }
 
     @Test
