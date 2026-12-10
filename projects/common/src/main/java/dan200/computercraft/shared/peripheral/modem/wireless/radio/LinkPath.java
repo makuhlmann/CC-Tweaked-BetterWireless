@@ -35,6 +35,7 @@ public final class LinkPath {
     private final double @Nullable [] rxEscape;
     private final RadioMath.@Nullable DiffractionEdge diffraction;
     private final List<Reflection> reflections;
+    private final @Nullable TunnelGuide guide;
 
     /**
      * Create a path.
@@ -54,11 +55,12 @@ public final class LinkPath {
      * @param rxEscape         The same for the second antenna.
      * @param diffraction      The obstacles the signal diffracts over once it has left both enclosures, if any.
      * @param reflections      The paths reflected off walls near either end.
+     * @param guide            The tunnel the straight path runs along, if any.
      */
     LinkPath(
         double distance, boolean groundReflection, double height1, double height2, double budget, boolean walked,
         double[] through, double @Nullable [] txEscape, double @Nullable [] rxEscape, RadioMath.@Nullable DiffractionEdge diffraction,
-        List<Reflection> reflections
+        List<Reflection> reflections, @Nullable TunnelGuide guide
     ) {
         this.distance = distance;
         this.groundReflection = groundReflection;
@@ -71,6 +73,7 @@ public final class LinkPath {
         this.rxEscape = rxEscape;
         this.diffraction = diffraction;
         this.reflections = reflections;
+        this.guide = guide == null || guide.isEmpty() ? null : guide;
     }
 
     /**
@@ -112,11 +115,14 @@ public final class LinkPath {
      * @return The evaluated link. If its loss is more than {@link #budget()}, the individual components are lower bounds.
      */
     public LinkResult evaluate(double frequencyMHz) {
+        // Along a tunnel, the signal is guided: distance costs what it does in free space, and the tunnel's walls more.
+        var guide = this.guide;
+        var groundReflection = this.groundReflection && (guide == null || !guide.guides(distance));
         var base = baseLoss(distance, groundReflection, height1, height2, frequencyMHz);
         if (!walked) return new LinkResult(base, base, 0, 0, 0, Double.POSITIVE_INFINITY);
 
         var attenuation = RadioMaterial.attenuationTable(frequencyMHz);
-        var through = throughLoss(attenuation, this.through, frequencyMHz);
+        var through = throughLoss(attenuation, this.through, frequencyMHz) + (guide == null ? 0 : guide.loss(frequencyMHz));
         var over = Double.POSITIVE_INFINITY;
         var diffraction = 0.0;
         if (txEscape != null && rxEscape != null) {

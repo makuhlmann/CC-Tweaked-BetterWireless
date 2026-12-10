@@ -147,13 +147,15 @@ class MissingSectionsTest {
         var missing = missing(world, 0.5, 1000.5);
         assertTrue(world.settle(missing));
 
-        // The tunnel's sections in each unloaded chunk it passes through, and nothing else.
+        // The tunnel's sections in each unloaded chunk it passes through, and nothing else. The tunnel is across Z 0,
+        // so the walls of its north side are in the chunks to the north, where the trace looks for them.
         for (var chunkX = 2; chunkX <= 1000 / 16; chunkX++) {
             assertTrue(missing.allowed().contains(LevelSections.key(chunkX, TUNNEL >> 4, 0)), "Chunk " + chunkX);
+            assertTrue(missing.allowed().contains(LevelSections.key(chunkX, TUNNEL >> 4, -1)), "Chunk " + chunkX + " north");
             assertTrue(world.read.contains(ChunkPos.pack(chunkX, 0)), "Chunk " + chunkX);
         }
         assertFalse(missing.allowed().contains(LevelSections.key(1, TUNNEL >> 4, 0)), "Loaded chunks are read live");
-        assertEquals(1000 / 16 - 1, missing.allowed().size());
+        assertEquals(2 * (1000 / 16 - 1), missing.allowed().size());
         // And kept when they unload.
         assertEquals(IntSet.of(TUNNEL >> 4), world.sections.unloading(ChunkPos.pack(1, 0)));
     }

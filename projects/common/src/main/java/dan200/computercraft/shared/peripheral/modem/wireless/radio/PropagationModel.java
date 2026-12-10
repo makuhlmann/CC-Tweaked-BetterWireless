@@ -18,7 +18,8 @@ import java.util.List;
  * <ol>
  *     <li>
  *         <strong>Base loss</strong> from distance alone: free space loss, or (by default) the two-ray ground
- *         reflection model, which makes loss grow much faster for antennas close to the ground.
+ *         reflection model, which makes loss grow much faster for antennas close to the ground. Along a tunnel, free
+ *         space loss, and what the tunnel's walls cost as it guides the signal (see {@link TunnelGuide}).
  *     </li>
  *     <li>
  *         <strong>Through</strong>: the loss of the signal travelling in a straight line through whatever is in the
@@ -275,7 +276,7 @@ public final class PropagationModel {
         var horizontal = horizontalBlocks * env.metresPerBlock();
         var distance = Math.hypot(horizontal, dy * env.metresPerBlockVertical());
         if (rayBlocks < 1e-6) {
-            return new LinkPath(1, false, 0, 0, linkBudget, false, new double[RadioMaterial.COUNT], null, null, null, List.of());
+            return new LinkPath(1, false, 0, 0, linkBudget, false, new double[RadioMaterial.COUNT], null, null, null, List.of(), null);
         }
 
         // Sample the terrain profile.
@@ -306,11 +307,16 @@ public final class PropagationModel {
         }
         var base = LinkPath.baseLoss(distance, groundReflection, height1, height2, RadioMaterial.MIN_FREQUENCY);
 
+        // From a radio below the ground, the link may run along a tunnel, which carries it as free space does (see
+        // TunnelGuide), so it mustn't be cut short for what it would lose over open ground.
+        var tunnel = MissingSections.isEnclosed(terrain, new double[]{ tx, ty, tz }) || MissingSections.isEnclosed(terrain, new double[]{ rx, ry, rz });
+        if (tunnel) base = Math.min(base, RadioMath.freeSpaceLoss(distance, RadioMaterial.MIN_FREQUENCY));
+
         var headroom = linkBudget - base;
         if (headroom <= 0) {
             return new LinkPath(
                 distance, groundReflection, height1, height2, linkBudget, false, new double[RadioMaterial.COUNT], null, null, null,
-                List.of()
+                List.of(), null
             );
         }
 
@@ -323,10 +329,16 @@ public final class PropagationModel {
         var rxThrough = Math.min(env.voxelRadius(), rayBlocks - txThrough);
 
         var cavern = Cavern.of(terrain, env);
+        // Along the way, measure any tunnel the straight path runs along.
+        var guide = tunnel ? new TunnelGuide() : null;
+        var probe = tunnel ? new TunnelGuide.Probe(terrain::block, TunnelGuide.mainAxis(rx - tx, dy, rz - tz), env) : null;
+        var metresScale = distance / rayBlocks;
         var fromTx = new Walk(terrain, cavern, lossScale, builtScale, headroom, txThrough, rayBlocks - MOUNT_CLEARANCE);
+        fromTx.probe(guide, probe, metresScale);
         fromTx.start(tx, ty, tz);
         VoxelRay.traverse(tx, ty, tz, rx, ry, rz, walkLength, fromTx);
         var fromRx = new Walk(terrain, cavern, lossScale, builtScale, headroom, rxThrough, rayBlocks - MOUNT_CLEARANCE);
+        fromRx.probe(guide, probe, metresScale);
         fromRx.start(rx, ry, rz);
         VoxelRay.traverse(rx, ry, rz, tx, ty, tz, walkLength, fromRx);
 
@@ -344,6 +356,7 @@ public final class PropagationModel {
             middle = new MiddleWalk(
                 terrain, cavern, lossScale, builtScale, headroom - throughLoss, ground, surface, start, 1 / rayBlocks, skipSky
             );
+            middle.probe(guide, probe, metresScale);
             VoxelRay.traverse(
                 tx + (rx - tx) * start, ty + dy * start, tz + (rz - tz) * start,
                 tx + (rx - tx) * end, ty + dy * end, tz + (rz - tz) * end,
@@ -399,7 +412,7 @@ public final class PropagationModel {
 
         return new LinkPath(
             distance, groundReflection, height1, height2, linkBudget, true, through,
-            txEscape == null ? null : txEscape.metres, rxEscape == null ? null : rxEscape.metres, diffraction, reflections
+            txEscape == null ? null : txEscape.metres, rxEscape == null ? null : rxEscape.metres, diffraction, reflections, guide
         );
     }
 
@@ -741,6 +754,29 @@ public final class PropagationModel {
     }
 
     /**
+     * If a block the straight path passes through is open, below the ground, and in a tunnel, record that stretch of
+     * the path as running along the tunnel: as {@link TunnelGuide#SPACING} times as long, as only every so many blocks
+     * along it are measured.
+     *
+     * @param terrain The terrain.
+     * @param guide   Where to record it.
+     * @param probe   How to measure the tunnel.
+     * @param info    The block.
+     * @param x       The block's X position.
+     * @param y       The block's Y position.
+     * @param z       The block's Z position.
+     * @param metres  How long the stretch of the path through it is, in metres.
+     */
+    private static void measureTunnel(
+        TerrainView terrain, TunnelGuide guide, TunnelGuide.Probe probe, BlockRadioInfo info, int x, int y, int z, double metres
+    ) {
+        if (metres <= 0 || !TunnelGuide.Probe.isOpen(info) || !probe.isSampled(x, y, z)) return;
+        var ground = terrain.groundHeight(x, z);
+        if (ground == TerrainView.UNKNOWN || y >= ground) return;
+        if (probe.measure(x, y, z)) probe.record(guide, metres * TunnelGuide.SPACING);
+    }
+
+    /**
      * How a signal escapes the enclosure around an antenna.
      */
     private static final class Escape {
@@ -863,6 +899,10 @@ public final class PropagationModel {
         /** The loss so far, at each material's least attenuation. */
         double loss;
 
+        private @Nullable TunnelGuide guide;
+        private TunnelGuide.@Nullable Probe probe;
+        private double metresScale;
+
         /**
          * Create a new walk.
          *
@@ -893,6 +933,19 @@ public final class PropagationModel {
             this.scale = scale;
         }
 
+        /**
+         * Measure any tunnel the walk passes along.
+         *
+         * @param guide       Where to record it, or {@code null} not to.
+         * @param probe       How to measure it.
+         * @param metresScale How many metres of the link a block of the ray is.
+         */
+        void probe(@Nullable TunnelGuide guide, TunnelGuide.@Nullable Probe probe, double metresScale) {
+            this.guide = guide;
+            this.probe = probe;
+            this.metresScale = metresScale;
+        }
+
         @Override
         public boolean visit(int x, int y, int z, double enter, double exit) {
             // Open sky: what the rest of this would find to be air, which costs nothing. Most of a long link is this, so
@@ -903,6 +956,7 @@ public final class PropagationModel {
             RadioMaterial material;
             double fill;
             if (info != null) {
+                if (guide != null && probe != null) measureTunnel(terrain, guide, probe, info, x, y, z, (exit - enter) * metresScale);
                 if (info.fill() == 0) return true;
                 material = info.material();
                 fill = info.built() ? info.fill() * builtScale : info.fill();
@@ -1009,6 +1063,10 @@ public final class PropagationModel {
          */
         boolean cut;
 
+        private @Nullable TunnelGuide guide;
+        private TunnelGuide.@Nullable Probe probe;
+        private double metresScale;
+
         Walk(
             TerrainView terrain, @Nullable Cavern cavern, double lossScale, double builtScale, double cap, double throughLength,
             double farLimit
@@ -1020,6 +1078,19 @@ public final class PropagationModel {
             this.cap = cap;
             this.throughLength = throughLength;
             this.farLimit = farLimit;
+        }
+
+        /**
+         * Measure any tunnel the first {@code throughLength} blocks of the walk pass along.
+         *
+         * @param guide       Where to record it, or {@code null} not to.
+         * @param probe       How to measure it.
+         * @param metresScale How many metres of the link a block of the ray is.
+         */
+        void probe(@Nullable TunnelGuide guide, TunnelGuide.@Nullable Probe probe, double metresScale) {
+            this.guide = guide;
+            this.probe = probe;
+            this.metresScale = metresScale;
         }
 
         /**
@@ -1056,6 +1127,10 @@ public final class PropagationModel {
                 RadioMaterial material;
                 double fill;
                 if (info != null) {
+                    if (guide != null && probe != null) {
+                        var inThrough = Math.max(0, Math.min(end, throughLength) - start);
+                        if (inThrough > 0) measureTunnel(terrain, guide, probe, info, x, y, z, inThrough * metresScale);
+                    }
                     material = info.material();
                     fill = info.built() ? info.fill() * builtScale : info.fill();
                 } else {

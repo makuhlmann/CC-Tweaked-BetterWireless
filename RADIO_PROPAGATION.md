@@ -107,7 +107,8 @@ apart. Everything else follows from the physics: raising a modem extends its ran
 the ground, the reflected ray cancels the direct one, so loss grows with the fourth power of distance. Antenna heights
 are measured above the *average terrain along the path*, so a modem on a mountain overlooking a valley does well,
 while one at the bottom does not. This replaces upstream's "range increases above y=96" rule with the real reason it
-exists.
+exists. Along a tunnel there's no ground to reflect off, and distance costs what it does in free space (see
+[Tunnels](#tunnels)).
 
 On top of that, the signal takes the better of two paths:
 
@@ -156,6 +157,57 @@ a cached path answers as a fresh trace would. `reflections = false` turns them o
 Optionally, the terrain profile is bent by the earth's curvature (`earth_radius`, with the standard 4/3 effective
 radius factor for atmospheric refraction). This matters for Tellus at 1:1 scale, where the bulge is 1.5m at the
 middle of a 10km link and 36m over 50km.
+
+### Tunnels
+
+A tunnel guides a signal as a hollow waveguide does (`TunnelGuide`). What carries furthest is the mode (EH₁₁) which
+meets the walls at the most glancing angles, losing a little at each bounce: more the narrower the tunnel, and the
+longer the wavelength. For a rectangular tunnel W wide and H tall, with an upright antenna (Emslie, Lagace and Strong,
+1975; Zhang, 2003):
+
+```
+α = 4.343 λ² (Re(ε/√(ε−1)) / H³ + Re(1/√(ε−1)) / W³)   dB/m
+```
+
+with ε the walls' complex permittivity, as for reflections. The floor and ceiling, which the electric field meets end
+on, cost about five times what the sides do (2.5 against 0.48 for stone). Near the transmitter, modes which lose more
+haven't died away yet and the signal spreads much as in free space, so the attenuation only counts beyond the
+breakpoint `max(W, H)² / λ` (Zhang's two-slope model). Along a tunnel there's no ground to reflect off, so distance
+costs what it does in free space, not the two-ray model's fourth power: once at least half of a link runs along a
+tunnel, its base loss is free space.
+
+From a radio below the ground (in a tunnel, a cave, under a roof), the walks along the straight path measure any tunnel
+they pass along: at an open block below the ground, look out across the ray, both ways along the two axes it runs least
+along, for walls (blocks at least half full which reflect) up to 8 blocks away. Where all four are found, that stretch
+of the ray runs along a tunnel. Only every fourth block along the axis the ray runs along most is measured, standing for
+the next four: which blocks those are depends only on where they are, so a link is the same both ways round. Straight
+up a shaft, all four walls run along the field. Like the rest of a path, the tunnel is recorded as geometry (how long,
+and each material's share of `length / H³` and `length / W³`), and turned into dB for each frequency.
+
+Reach along a tunnel of stone, on a 130dB budget (a cell's 30dBm to a phone's −100dBm), at 1:1 scale, in blocks:
+
+| Tunnel W×H | 450MHz | 800MHz | 1800MHz | 2600MHz |
+|---|---|---|---|---|
+| Before (two-ray, any tunnel) | ~3,500 | ~3,500 | ~3,500 | ~3,500 |
+| 1×2 | ~50 | 130 | 430 | 730 |
+| 3×3 | 270 | 650 | 2,000 | 3,100 |
+| 5×5 | 990 | 2,300 | 6,000 | 8,100 |
+
+So narrow tunnels carry high bands, and wide ones all of them, as real ones do; a player's 1×2 tunnel is little use on
+cellular bands, which was chosen on purpose (bigger tunnels are worth building). It also applies to turtles in their own
+tunnels: at 2.4GHz and their default power, a turtle's `net` link (98dB) reaches about 100 blocks along a 1×1 shaft
+(575 before), 234 along a 1×2 tunnel and 546 along a 3×3; rednet (78dB, 20dB less power) about 40, 66 and 81 (82
+before). On worlds at reduced scale, `metres_per_block` widens tunnels too: a 3-block tunnel at 1:10 is 30m wide, and
+guides with next to no loss.
+
+Links from below the ground are walked as far as free space would allow, not the two-ray model: otherwise a link along a
+wide tunnel would be given up on for what it would lose over flat ground. Along a 5×5 tunnel at 2.6GHz, 4km costs about
+118dB, where flat ground costs 132.
+
+Measuring costs a few block reads per four blocks of tunnel. Measured offline (warm, best of five rounds of 3,000), a
+link along a 1km 3×3 tunnel went from about 30µs to 54µs, and 100 blocks of 1×2 from 7µs to 11µs. Links outdoors (no
+radio below the ground, so nothing is measured) and indoors through a town of small houses (whose rooms are measured,
+but are too short to pass their breakpoints) didn't change beyond the noise (49-61µs and 37-44µs).
 
 ### Antenna position
 
@@ -581,6 +633,11 @@ every few minutes).
 
 ## 6. Limitations and future work
 
+- **Tunnels only carry the straight path.** A bend puts rock in the ray, and the one reflection near each end rarely
+  gets round it; nor does a signal come out of a tunnel's mouth towards anything not in line with the tunnel. Following
+  a tunnel round its bends (a path along it, with a loss for each turn) and out of its mouths would fix both. The
+  tunnel is measured along axis-aligned lines, so a tunnel running diagonally reads up to √2 times as wide as it is,
+  and measuring every fourth block misses changes in between.
 - **One reflection, near the ends, off axis-aligned walls.** Signals reflect once off vertical block faces within 24
   blocks of an end; not twice, not off sloped or diagonal surfaces, and not with diffuse scattering. Whether a wall
   covers the Fresnel zone is judged from how far it reaches along and up from the point the path meets it, so windows

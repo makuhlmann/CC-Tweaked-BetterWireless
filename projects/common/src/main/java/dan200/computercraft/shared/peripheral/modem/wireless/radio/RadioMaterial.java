@@ -63,6 +63,7 @@ public enum RadioMaterial {
     private static final int MAX_TABLES = 1 << 16;
 
     private static final Map<Double, double[]> TABLES = new ConcurrentHashMap<>();
+    private static final Map<Double, double[]> WAVEGUIDE_TABLES = new ConcurrentHashMap<>();
 
     /**
      * Each material's least attenuation at any frequency the model works at, in dB per metre. A link which loses more
@@ -173,6 +174,55 @@ public enum RadioMaterial {
         for (var material : values()) table[material.ordinal()] = material.attenuation(frequencyMHz);
         if (TABLES.size() >= MAX_TABLES) TABLES.clear();
         TABLES.put(frequencyMHz, table);
+        return table;
+    }
+
+    /**
+     * What a tunnel's walls of this material cost a signal guided along it (see {@link TunnelGuide}):
+     * {@code Re(ε/√(ε−1))} for walls the electric field meets end on (a tunnel's floor and ceiling, for an upright
+     * antenna), and {@code Re(1/√(ε−1))} for those it runs along (its sides), with the material's complex permittivity
+     * {@code ε = ε' − jε''} as for {@link #reflectionLoss}. Stone's are about 2.5 and 0.48. Metal guides a signal without
+     * loss, and materials which don't reflect don't guide it at all, so they have none.
+     *
+     * @param frequencyMHz The frequency, in MHz.
+     * @return The two terms: end on, and along.
+     */
+    double[] waveguideTerms(double frequencyMHz) {
+        if (this == METAL || !reflects()) return new double[2];
+        var frequency = Math.clamp(frequencyMHz, MIN_FREQUENCY, MAX_FREQUENCY);
+        var ghz = frequency / 1000.0;
+        var permittivity = a * Math.pow(ghz, b);
+        var lossFactor = RadioMath.conductivityToLossFactor(Math.max(minConductivity, c * Math.pow(ghz, d)), frequency);
+
+        // √(ε − 1) = p + jq, the principal root (so q ≤ 0, as ε'' ≥ 0). Then 1/√(ε−1) = (p − jq) / |ε − 1|, and
+        // ε/√(ε−1) = (ε' − jε'')(p − jq) / |ε − 1|.
+        var real = permittivity - 1;
+        var modulus = Math.hypot(real, lossFactor);
+        if (modulus <= 0) return new double[2];
+        var p = Math.sqrt((modulus + real) / 2);
+        var q = -Math.sqrt(Math.max(0, (modulus - real) / 2));
+        return new double[]{ (permittivity * p - lossFactor * q) / modulus, p / modulus };
+    }
+
+    /**
+     * Every material's {@linkplain #waveguideTerms waveguide terms} at a frequency: the end-on term of material
+     * {@code i} at {@code 2i}, and the along term at {@code 2i + 1}. Each frequency's is computed once.
+     *
+     * @param frequencyMHz The frequency, in MHz.
+     * @return The terms. This must not be modified.
+     */
+    static double[] waveguideTable(double frequencyMHz) {
+        var table = WAVEGUIDE_TABLES.get(frequencyMHz);
+        if (table != null) return table;
+
+        table = new double[2 * COUNT];
+        for (var material : values()) {
+            var terms = material.waveguideTerms(frequencyMHz);
+            table[2 * material.ordinal()] = terms[0];
+            table[2 * material.ordinal() + 1] = terms[1];
+        }
+        if (WAVEGUIDE_TABLES.size() >= MAX_TABLES) WAVEGUIDE_TABLES.clear();
+        WAVEGUIDE_TABLES.put(frequencyMHz, table);
         return table;
     }
 

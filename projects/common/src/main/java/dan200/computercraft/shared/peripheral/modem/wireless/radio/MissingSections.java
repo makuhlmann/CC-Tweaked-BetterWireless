@@ -177,6 +177,9 @@ final class MissingSections {
         private LevelSections.@Nullable ChunkSections lastSections;
         private long lastLive = Long.MAX_VALUE;
 
+        /** Looks for the walls of a tunnel, as the trace will (see {@link TunnelGuide}), so we read their sections too. */
+        private final TunnelGuide.Probe probe;
+
         Walk(Lookup lookup, LongSet allowed, double cap, RadioEnvironment env, double[] ray) {
             this.lookup = lookup;
             this.allowed = allowed;
@@ -184,6 +187,7 @@ final class MissingSections {
             var dx = ray[3] - ray[0];
             var dy = ray[4] - ray[1];
             var dz = ray[5] - ray[2];
+            probe = new TunnelGuide.Probe(this::probeBlock, TunnelGuide.mainAxis(dx, dy, dz), env);
             length = Math.sqrt(dx * dx + dy * dy + dz * dz);
             var metres = Math.hypot(Math.hypot(dx, dz) * env.metresPerBlock(), dy * env.metresPerBlockVertical());
             lossScale = length <= 0 ? 0 : env.materialLossScale() * metres / length;
@@ -200,6 +204,7 @@ final class MissingSections {
             var chunkX = x >> 4;
             var chunkZ = z >> 4;
             BlockRadioInfo info;
+            var known = true;
             if (lookup.isLoaded(chunkX, chunkZ)) {
                 info = lookup.loadedBlock(x, y, z);
                 var key = LevelSections.key(chunkX, y >> 4, chunkZ);
@@ -216,19 +221,23 @@ final class MissingSections {
                     lastChunk = chunk;
                     lastSections = lookup.sections(chunk);
                 }
-                var known = lastSections;
-                if (known != null && known.knows(sectionY)) {
-                    var section = known.get(sectionY);
+                var sections = lastSections;
+                if (sections != null && sections.knows(sectionY)) {
+                    var section = sections.get(sectionY);
                     // One which can't be read is rock to the trace, which only has its heights.
                     info = section == null ? ROCK : section.get(x, y, z);
                 } else {
-                    if (asked.add(key)) {
-                        missing++;
-                        if (!lookup.request(chunk, sectionY) || missing >= LOOKAHEAD) return false;
-                    }
+                    if (!ask(chunk, sectionY, key)) return false;
                     // Take it to be open for now, to see what's beyond.
                     info = BlockRadioInfo.AIR;
+                    known = false;
                 }
+            }
+
+            // In a tunnel, the trace looks out for its walls, which may be in other sections.
+            if (known && TunnelGuide.Probe.isOpen(info) && probe.isSampled(x, y, z)) {
+                probe.measure(x, y, z);
+                if (stop) return false;
             }
 
             var start = Math.max(enter, MOUNT_CLEARANCE);
@@ -237,6 +246,36 @@ final class MissingSections {
                 loss += least[info.material().ordinal()] * fill * lossScale * (exit - start);
             }
             return enter <= voxelRadius || loss <= cap;
+        }
+
+        /** Whether we've asked for as many sections as we may. */
+        private boolean stop;
+
+        // Ask for a section, if we haven't already. Returns false once we've asked for as many as we may.
+        private boolean ask(long chunk, int sectionY, long key) {
+            if (!asked.add(key)) return true;
+            missing++;
+            if (!lookup.request(chunk, sectionY) || missing >= LOOKAHEAD) stop = true;
+            return !stop;
+        }
+
+        // A block the probe looks at: known, or asked for.
+        private @Nullable BlockRadioInfo probeBlock(int x, int y, int z) {
+            var chunkX = x >> 4;
+            var chunkZ = z >> 4;
+            if (lookup.isLoaded(chunkX, chunkZ)) return lookup.loadedBlock(x, y, z);
+
+            var sectionY = y >> 4;
+            var key = LevelSections.key(chunkX, sectionY, chunkZ);
+            allowed.add(key);
+            var chunk = ChunkPos.pack(chunkX, chunkZ);
+            var sections = lookup.sections(chunk);
+            if (sections != null && sections.knows(sectionY)) {
+                var section = sections.get(sectionY);
+                return section == null ? ROCK : section.get(x, y, z);
+            }
+            ask(chunk, sectionY, key);
+            return null;
         }
     }
 }

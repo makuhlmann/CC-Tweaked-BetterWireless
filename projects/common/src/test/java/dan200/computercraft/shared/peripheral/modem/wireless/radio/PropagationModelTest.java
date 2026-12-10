@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 public class PropagationModelTest {
     private static final int GROUND = 64;
-    private static final double VHF = 150, UHF = 2400;
+    private static final double VHF = 150, UHF = 2400, CELLULAR = 1800;
     private static final RadioEnvironment ENV = RadioEnvironment.DEFAULT;
 
     /** A link budget which reaches exactly 1024 blocks over flat ground on VHF. */
@@ -184,21 +184,73 @@ public class PropagationModelTest {
     public void longTunnelCarriesSignal() {
         // A straight tunnel, 3 wide and 5 tall, 50 blocks underground. The link is much longer than the block radius,
         // so this relies on walking the real blocks in the middle too.
-        var terrain = tunnel();
-        var link = PropagationModel.evaluate(0.5, GROUND + 1.5, 0.5, 300.5, GROUND + 0.5, 0.5, VHF, BUDGET, ENV, terrain);
+        var terrain = tunnel(300, 3, 5);
+        var link = PropagationModel.evaluate(0.5, GROUND + 1.5, 0.5, 300.5, GROUND + 0.5, 0.5, CELLULAR, BUDGET, ENV, terrain);
 
-        assertEquals(0, link.through(), 1e-9, "Nothing in the way: " + link);
+        assertTrue(link.through() < 2, "Nothing in the way, and the tunnel guides it: " + link);
         assertTrue(link.loss() < BUDGET, "Signal should reach the end of the tunnel: " + link);
     }
 
     @Test
     public void unloadedTunnelIsSolid() {
         // If the middle of the tunnel isn't loaded, all we know is that it's underground, so we assume it's rock.
-        var terrain = tunnel();
+        var terrain = tunnel(300, 3, 5);
         terrain.loaded = (x, z) -> x < 100 || x > 200;
-        var link = PropagationModel.evaluate(0.5, GROUND + 1.5, 0.5, 300.5, GROUND + 0.5, 0.5, VHF, BUDGET, ENV, terrain);
+        var link = PropagationModel.evaluate(0.5, GROUND + 1.5, 0.5, 300.5, GROUND + 0.5, 0.5, CELLULAR, BUDGET, ENV, terrain);
 
         assertTrue(link.loss() > BUDGET, "Signal should not get through 100 blocks of (presumed) rock: " + link);
+    }
+
+    @Test
+    public void narrowTunnelsCarryHighFrequencies() {
+        // A tunnel 1 wide and 2 tall guides 2.6GHz well, and 800MHz badly (TunnelGuide: about 0.5dB a block).
+        var path = PropagationModel.trace(0.5, GROUND + 0.5, 0.5, 300.5, GROUND + 0.5, 0.5, BUDGET + 200, ENV, tunnel(300, 1, 2));
+        var low = path.evaluate(800);
+        var high = path.evaluate(2600);
+        assertTrue(low.through() > 100, "800MHz: " + low);
+        assertTrue(high.through() > 5 && high.through() < 20, "2.6GHz: " + high);
+    }
+
+    @Test
+    public void wideTunnelsGuideAsFreeSpace() {
+        // Along a tunnel, distance costs what it does in free space, not as near flat ground (the two-ray model).
+        var link = PropagationModel.evaluate(
+            0.5, GROUND + 2.5, 0.5, 2000.5, GROUND + 2.5, 0.5, 1800, BUDGET + 200, ENV, tunnel(2000, 5, 5)
+        );
+        assertEquals(RadioMath.freeSpaceLoss(2000, 1800), link.baseLoss(), 1e-6);
+        assertTrue(link.through() > 1 && link.through() < 10, "The tunnel's walls cost a few dB: " + link);
+        assertTrue(link.loss() < ENV.flatGroundLoss(2000, 1800) - 5, "Better than over flat ground: " + link);
+    }
+
+    @Test
+    public void wideTunnelsReachFurtherThanFlatGround() {
+        // 4km over flat ground loses 132dB, more than this budget; along a tunnel 5 wide, about 118dB. The walks must not
+        // give up on the link for what it would lose over the ground.
+        var budget = 130;
+        assertTrue(ENV.flatGroundLoss(4000, 2600) > budget);
+        var link = PropagationModel.evaluate(
+            0.5, GROUND + 2.5, 0.5, 4000.5, GROUND + 2.5, 0.5, 2600, budget, ENV, tunnel(4000, 5, 5)
+        );
+        assertTrue(link.loss() < budget - 5, "Should reach the end of the tunnel: " + link);
+    }
+
+    @Test
+    public void tunnelsAreReciprocal() {
+        var terrain = tunnel(500, 3, 3);
+        for (var frequency : new double[]{ 450, 900, 2100 }) {
+            var there = PropagationModel.evaluate(0.5, GROUND + 1.5, 0.5, 500.5, GROUND + 1.5, 0.5, frequency, BUDGET + 200, ENV, terrain);
+            var back = PropagationModel.evaluate(500.5, GROUND + 1.5, 0.5, 0.5, GROUND + 1.5, 0.5, frequency, BUDGET + 200, ENV, terrain);
+            assertEquals(there.loss(), back.loss(), 0.1, frequency + "MHz");
+        }
+    }
+
+    @Test
+    public void tunnelsDontGuideOpenAir() {
+        // The same corridor of air, but in the open: nothing to guide it, and the two-ray model as ever.
+        var terrain = new FakeTerrain((x, z) -> GROUND);
+        var link = PropagationModel.evaluate(0.5, GROUND + 1.5, 0.5, 2000.5, GROUND + 1.5, 0.5, 1800, BUDGET + 200, ENV, terrain);
+        assertEquals(ENV.flatGroundLoss(2000, 1800), link.baseLoss(), 1e-6);
+        assertEquals(0, link.through(), 1e-9);
     }
 
     @Test
@@ -212,9 +264,21 @@ public class PropagationModelTest {
         assertEquals(RadioMaterial.ROCK.attenuation(VHF), link.through(), 0.5);
     }
 
-    private static FakeTerrain tunnel() {
+    /**
+     * A straight tunnel of rock along X, 50 blocks underground, from X -1 to a little beyond {@code length}, from
+     * {@link #GROUND} up, and across Z 0.
+     *
+     * @param length How long it is.
+     * @param width  How wide it is.
+     * @param height How tall it is.
+     * @return The terrain.
+     */
+    private static FakeTerrain tunnel(int length, int width, int height) {
         var terrain = new FakeTerrain((x, z) -> GROUND + 50);
-        terrain.solid = (x, y, z) -> x >= -1 && x <= 302 && z >= -1 && z <= 1 && y >= GROUND && y < GROUND + 5 ? BlockRadioInfo.AIR : null;
+        var low = -(width - 1) / 2;
+        var high = low + width - 1;
+        terrain.solid = (x, y, z) -> x >= -1 && x <= length + 2 && z >= low && z <= high && y >= GROUND && y < GROUND + height
+            ? BlockRadioInfo.AIR : null;
         return terrain;
     }
 
