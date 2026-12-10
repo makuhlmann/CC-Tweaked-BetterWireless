@@ -200,9 +200,14 @@ tunnels: at 2.4GHz and their default power, a turtle's `net` link (98dB) reaches
 before). On worlds at reduced scale, `metres_per_block` widens tunnels too: a 3-block tunnel at 1:10 is 30m wide, and
 guides with next to no loss.
 
-Links from below the ground are walked as far as free space would allow, not the two-ray model: otherwise a link along a
-wide tunnel would be given up on for what it would lose over flat ground. Along a 5×5 tunnel at 2.6GHz, 4km costs about
-118dB, where flat ground costs 132.
+Links from below the ground whose ray is below the ground at 40% or more of their profile's samples are walked as far
+as free space would allow, not the two-ray model: otherwise a link along a wide tunnel would be given up on for what it
+would lose over flat ground. Along a 5×5 tunnel at 2.6GHz, 4km costs about 118dB, where flat ground costs 132. A long
+link from a radio indoors, out of reach over the ground, is still given up on at once.
+
+Beneath a world's ceiling (the Nether), no radio counts as below the ground, as the heights there are the ceiling's: so
+nothing is measured or read there, and the space beneath the ceiling is guessed as before. Tunnels in the Nether don't
+guide signals.
 
 Measuring costs a few block reads per four blocks of tunnel. Measured offline (warm, best of five rounds of 3,000), a
 link along a 1km 3×3 tunnel went from about 30µs to 54µs, and 100 blocks of 1×2 from 7µs to 11µs. Links outdoors (no

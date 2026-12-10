@@ -134,7 +134,8 @@ public final class PropagationModel {
     }
 
     /**
-     * Whether an antenna is below the ground of its column: under a roof, or underground.
+     * Whether an antenna is below the ground of its column: under a roof, or underground. Beneath a world's ceiling (the
+     * Nether), never: its heights are the ceiling's, which says nothing of whether the antenna is in a tunnel.
      *
      * @param terrain The terrain.
      * @param x       The antenna's X position.
@@ -143,8 +144,26 @@ public final class PropagationModel {
      * @return Whether it is.
      */
     static boolean isEnclosed(TerrainView terrain, double x, double y, double z) {
+        var ceiling = terrain.ceilingHeight();
+        if (ceiling != TerrainView.UNKNOWN && y < ceiling) return false;
         var ground = terrain.groundHeight((int) Math.floor(x), (int) Math.floor(z));
         return ground != TerrainView.UNKNOWN && Math.floor(y) < ground;
+    }
+
+    /**
+     * How much of a link's straight ray is below the ground, by its terrain profile's samples.
+     *
+     * @param ground The ground's height at each sample.
+     * @param ty     The first antenna's Y position.
+     * @param dy     How much higher the second antenna is.
+     * @return The fraction of samples where it's below the ground, from 0 to 1.
+     */
+    private static double belowGround(double[] ground, double ty, double dy) {
+        var below = 0;
+        for (var i = 0; i < ground.length; i++) {
+            if (ty + dy * i / (ground.length - 1) < ground[i]) below++;
+        }
+        return (double) below / ground.length;
     }
 
     @FunctionalInterface
@@ -322,9 +341,13 @@ public final class PropagationModel {
         var base = LinkPath.baseLoss(distance, groundReflection, height1, height2, RadioMaterial.MIN_FREQUENCY);
 
         // From a radio below the ground, the link may run along a tunnel, which carries it as free space does (see
-        // TunnelGuide), so it mustn't be cut short for what it would lose over open ground.
+        // TunnelGuide), so it mustn't be cut short for what it would lose over open ground: if enough of the ray is below
+        // the ground for that (a little less than the tunnel needs, to be sure). A long link from a radio indoors, out
+        // of reach over the ground, still isn't walked.
         var tunnel = isEnclosed(terrain, tx, ty, tz) || isEnclosed(terrain, rx, ry, rz);
-        if (tunnel) base = Math.min(base, RadioMath.freeSpaceLoss(distance, RadioMaterial.MIN_FREQUENCY));
+        if (tunnel && belowGround(ground, ty, dy) >= TunnelGuide.GUIDED_FRACTION - 0.1) {
+            base = Math.min(base, RadioMath.freeSpaceLoss(distance, RadioMaterial.MIN_FREQUENCY));
+        }
 
         var headroom = linkBudget - base;
         if (headroom <= 0) {

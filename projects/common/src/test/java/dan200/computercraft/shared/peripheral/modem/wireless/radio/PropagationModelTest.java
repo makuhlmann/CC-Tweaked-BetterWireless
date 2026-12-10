@@ -245,6 +245,26 @@ public class PropagationModelTest {
     }
 
     @Test
+    public void nothingIsATunnelBeneathACeiling() {
+        // In the Nether, the heights are the ceiling's, so every radio would seem to be below the ground.
+        var terrain = tunnel(300, 3, 3);
+        assertTrue(PropagationModel.isEnclosed(terrain, 0.5, GROUND + 1.5, 0.5));
+        terrain.ceiling = GROUND + 50;
+        assertFalse(PropagationModel.isEnclosed(terrain, 0.5, GROUND + 1.5, 0.5));
+        assertFalse(PropagationModel.isEnclosed(terrain, 0.5, GROUND + 60.5, 0.5), "Above the ceiling, there's nothing above");
+    }
+
+    @Test
+    public void aRadioIndoorsDoesntWalkLinksOutOfReach() {
+        // Under a roof, 20km from the other radio across flat ground: lost over the ground (160dB), though not in free
+        // space. Only a link mostly below the ground may run along a tunnel, and be walked as if in free space.
+        var terrain = new FakeTerrain((x, z) -> x >= -3 && x <= 3 && z >= -3 && z <= 3 ? GROUND + 5 : GROUND);
+        assertTrue(PropagationModel.isEnclosed(terrain, 0.5, GROUND + 1.5, 0.5));
+        var path = PropagationModel.trace(0.5, GROUND + 1.5, 0.5, 20000.5, GROUND + 1.5, 0.5, 130, ENV, terrain);
+        assertFalse(path.walked());
+    }
+
+    @Test
     public void tunnelsDontGuideOpenAir() {
         // The same corridor of air, but in the open: nothing to guide it, and the two-ray model as ever.
         var terrain = new FakeTerrain((x, z) -> GROUND);

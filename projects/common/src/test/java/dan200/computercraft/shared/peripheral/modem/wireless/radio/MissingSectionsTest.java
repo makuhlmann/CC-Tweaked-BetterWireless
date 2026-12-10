@@ -203,6 +203,33 @@ class MissingSectionsTest {
     }
 
     @Test
+    void radiosBeneathACeilingReadNothing() {
+        var world = new World();
+        TerrainView ceiling = new TerrainView() {
+            @Override
+            public int groundHeight(int x, int z) {
+                return GROUND;
+            }
+
+            @Override
+            public int surfaceHeight(int x, int z) {
+                return GROUND;
+            }
+
+            @Override
+            public BlockRadioInfo block(int x, int y, int z) {
+                return world.blockAt(x, y, z);
+            }
+
+            @Override
+            public int ceilingHeight() {
+                return GROUND;
+            }
+        };
+        assertNull(MissingSections.of(ceiling, new double[]{ 0.5, TUNNEL + 1.5, 0.5 }, new double[]{ 1000.5, TUNNEL + 1.5, 0.5 }));
+    }
+
+    @Test
     void radiosAboveTheGroundReadNothing() {
         var world = new World();
         assertNull(MissingSections.of(

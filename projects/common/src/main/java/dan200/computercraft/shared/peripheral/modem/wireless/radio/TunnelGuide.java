@@ -42,7 +42,7 @@ final class TunnelGuide {
      * How much of a link must run along a tunnel for the tunnel to carry it: then distance costs what it does in free
      * space, rather than as over flat ground (the two-ray model), which only holds out in the open.
      */
-    private static final double GUIDED_FRACTION = 0.5;
+    static final double GUIDED_FRACTION = 0.5;
 
     /** How many metres of the ray are in a tunnel. */
     private double metres;
