@@ -133,6 +133,20 @@ public final class PropagationModel {
         return guessBlock(y, ground, canopy == TerrainView.UNKNOWN ? surface : Math.min(canopy, surface), surface);
     }
 
+    /**
+     * Whether an antenna is below the ground of its column: under a roof, or underground.
+     *
+     * @param terrain The terrain.
+     * @param x       The antenna's X position.
+     * @param y       The antenna's Y position.
+     * @param z       The antenna's Z position.
+     * @return Whether it is.
+     */
+    static boolean isEnclosed(TerrainView terrain, double x, double y, double z) {
+        var ground = terrain.groundHeight((int) Math.floor(x), (int) Math.floor(z));
+        return ground != TerrainView.UNKNOWN && Math.floor(y) < ground;
+    }
+
     @FunctionalInterface
     public interface ColumnConsumer {
         void accept(int index, int x, int z);
@@ -309,7 +323,7 @@ public final class PropagationModel {
 
         // From a radio below the ground, the link may run along a tunnel, which carries it as free space does (see
         // TunnelGuide), so it mustn't be cut short for what it would lose over open ground.
-        var tunnel = MissingSections.isEnclosed(terrain, new double[]{ tx, ty, tz }) || MissingSections.isEnclosed(terrain, new double[]{ rx, ry, rz });
+        var tunnel = isEnclosed(terrain, tx, ty, tz) || isEnclosed(terrain, rx, ry, rz);
         if (tunnel) base = Math.min(base, RadioMath.freeSpaceLoss(distance, RadioMaterial.MIN_FREQUENCY));
 
         var headroom = linkBudget - base;

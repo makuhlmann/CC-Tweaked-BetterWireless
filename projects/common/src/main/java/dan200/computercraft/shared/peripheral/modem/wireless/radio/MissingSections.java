@@ -112,21 +112,9 @@ final class MissingSections {
      */
     static @Nullable MissingSections of(TerrainView terrain, double[] a, double[] b) {
         var rays = new ArrayList<double[]>(2);
-        if (isEnclosed(terrain, a)) rays.add(new double[]{ a[0], a[1], a[2], b[0], b[1], b[2] });
-        if (isEnclosed(terrain, b)) rays.add(new double[]{ b[0], b[1], b[2], a[0], a[1], a[2] });
+        if (PropagationModel.isEnclosed(terrain, a[0], a[1], a[2])) rays.add(new double[]{ a[0], a[1], a[2], b[0], b[1], b[2] });
+        if (PropagationModel.isEnclosed(terrain, b[0], b[1], b[2])) rays.add(new double[]{ b[0], b[1], b[2], a[0], a[1], a[2] });
         return rays.isEmpty() ? null : new MissingSections(rays);
-    }
-
-    /**
-     * Whether an antenna is below the ground of its column: under a roof, or underground.
-     *
-     * @param terrain The terrain.
-     * @param antenna The antenna's position.
-     * @return Whether it is.
-     */
-    static boolean isEnclosed(TerrainView terrain, double[] antenna) {
-        var ground = terrain.groundHeight((int) Math.floor(antenna[0]), (int) Math.floor(antenna[2]));
-        return ground != TerrainView.UNKNOWN && Math.floor(antenna[1]) < ground;
     }
 
     /**
