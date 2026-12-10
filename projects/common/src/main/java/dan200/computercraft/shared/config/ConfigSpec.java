@@ -103,6 +103,7 @@ public final class ConfigSpec {
     public static final ConfigFile.Value<Integer> radioGeneratorThreads;
     public static final ConfigFile.Value<Boolean> radioUseDistantHorizons;
     public static final ConfigFile.Value<Integer> radioHeightCacheChunks;
+    public static final ConfigFile.Value<Integer> radioBlockCacheSections;
     public static final ConfigFile.Value<Integer> maxNotesPerTick;
     public static final ConfigFile.Value<Integer> monitorBandwidth;
 
@@ -579,6 +580,16 @@ public final class ConfigSpec {
                     log says so, and they're traced with terrain missing over and over.""")
                 .defineInRange("height_cache_chunks", Config.radioHeightCacheChunks, 1024, 4_194_304);
 
+            radioBlockCacheSections = builder
+                .comment("""
+                    How many 16x16x16 sections of unloaded chunks' blocks to remember in each dimension,
+                    at about 0.5-2KiB each. Where a chunk isn't loaded, only its heights are known, and
+                    everything below its ground counts as rock. So links from a radio below the ground (in
+                    a tunnel, a cave or a building) read the blocks they pass through below the ground from
+                    the saved chunks instead, without loading them. 0 never reads them: tunnels then carry
+                    signals only as far as chunks are loaded.""")
+                .defineInRange("block_cache_sections", Config.radioBlockCacheSections, 0, 1_048_576);
+
             builder.pop();
 
             builder.pop();
@@ -743,6 +754,7 @@ public final class ConfigSpec {
         Config.radioGeneratorThreads = radioGeneratorThreads.get();
         Config.radioUseDistantHorizons = radioUseDistantHorizons.get();
         Config.radioHeightCacheChunks = radioHeightCacheChunks.get();
+        Config.radioBlockCacheSections = radioBlockCacheSections.get();
 
         // Turtles
         Config.turtlesNeedFuel = turtlesNeedFuel.get();

@@ -322,6 +322,7 @@ public final class LanguageProvider implements DataProvider {
         addConfigEntry(ConfigSpec.radioGeneratorThreads, "World generator threads");
         addConfigEntry(ConfigSpec.radioUseDistantHorizons, "Use Distant Horizons LODs");
         addConfigEntry(ConfigSpec.radioHeightCacheChunks, "Terrain height cache (chunks)");
+        addConfigEntry(ConfigSpec.radioBlockCacheSections, "Unloaded block cache (sections)");
         addConfigEntry(ConfigSpec.maxNotesPerTick, "Maximum notes that a computer can play at once");
         addConfigEntry(ConfigSpec.monitorBandwidth, "Monitor bandwidth");
 

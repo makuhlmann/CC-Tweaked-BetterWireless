@@ -100,6 +100,30 @@ class LinkCacheTest {
     }
 
     @Test
+    void aTraceWhichFoundTerrainMissingKeepsTheKnownPath() {
+        // Everything was known when we checked, but something was forgotten by the time it was traced.
+        var cache = new LinkCache<String>(16);
+        var known = cache.settle(LINK, true, p -> true, 0, LIFETIME, trace(true));
+        var path = cache.settle(LINK, true, p -> true, 200, LIFETIME, trace(false), () -> false);
+        assertSame(known, path);
+        var cached = cache.get(LINK, FREQUENCY, BUDGET, 200);
+        assertNotNull(cached);
+        assertTrue(cached.complete());
+        assertEquals(200 + LinkCache.GUESS_TICKS, cached.expires(), "Kept only briefly");
+    }
+
+    @Test
+    void aTraceWhichFoundTerrainMissingIsOnlyAGuess() {
+        var cache = new LinkCache<String>(16);
+        var guess = cache.settle(LINK, true, p -> true, 0, LIFETIME, trace(false), () -> false);
+        var cached = cache.get(LINK, FREQUENCY, BUDGET, 0);
+        assertNotNull(cached);
+        assertSame(guess, cached.path());
+        assertFalse(cached.complete());
+        assertEquals(LinkCache.GUESS_TICKS, cached.expires());
+    }
+
+    @Test
     void renewsALinkInUseOnceInItsLastTicks() {
         var cache = new LinkCache<String>(16);
         cache.settle(LINK, true, p -> true, 0, LIFETIME, trace(true));

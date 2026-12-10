@@ -1,0 +1,203 @@
+// SPDX-FileCopyrightText: 2026 The CC: Tweaked Developers
+//
+// SPDX-License-Identifier: MPL-2.0
+
+package dan200.computercraft.shared.peripheral.modem.wireless.radio;
+
+import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.ints.IntSet;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import net.minecraft.world.level.ChunkPos;
+import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.Test;
+
+import java.util.concurrent.CompletableFuture;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class MissingSectionsTest {
+    private static final int GROUND = 100;
+    private static final int TUNNEL = 50;
+    private static final RadioEnvironment ENV = RadioEnvironment.DEFAULT;
+    private static final double CAP = 150;
+    private static final BlockRadioInfo ROCK = BlockRadioInfo.full(RadioMaterial.ROCK);
+
+    /**
+     * Flat ground at {@link #GROUND}, with a tunnel along X at {@link #TUNNEL}, from X 0 up to {@link #tunnelEnd}. Chunks
+     * west of X 32 are loaded; the rest are read through a {@link LevelSections} whose reads we answer from the same
+     * world.
+     */
+    private static final class World implements MissingSections.Lookup, LevelSections.Reader {
+        final LevelSections sections = new LevelSections(this, 1 << 16, () -> { });
+        final LongOpenHashSet read = new LongOpenHashSet();
+        int tunnelEnd = 2000;
+        boolean unreadable;
+        /** How high the ground is over the tunnel, east of X 600: a valley, where the tunnel comes out. */
+        int valley = GROUND;
+
+        boolean isTunnel(int x, int y, int z) {
+            return x >= 0 && x < tunnelEnd && z >= -1 && z <= 1 && y >= TUNNEL && y < TUNNEL + 3;
+        }
+
+        BlockRadioInfo blockAt(int x, int y, int z) {
+            if (y >= groundHeight(x, z) || isTunnel(x, y, z)) return BlockRadioInfo.AIR;
+            return ROCK;
+        }
+
+        @Override
+        public boolean isLoaded(int chunkX, int chunkZ) {
+            return chunkX < 2;
+        }
+
+        @Override
+        public BlockRadioInfo loadedBlock(int x, int y, int z) {
+            return blockAt(x, y, z);
+        }
+
+        @Override
+        public int groundHeight(int x, int z) {
+            return x >= 600 ? valley : GROUND;
+        }
+
+        @Override
+        public LevelSections.@Nullable ChunkSections sections(long chunk) {
+            return sections.get(chunk);
+        }
+
+        @Override
+        public boolean request(long chunk, int sectionY) {
+            return sections.request(chunk, sectionY);
+        }
+
+        @Override
+        public CompletableFuture<@Nullable Int2ObjectMap<@Nullable SectionBlocks>> read(int chunkX, int chunkZ, IntSet ys) {
+            read.add(ChunkPos.pack(chunkX, chunkZ));
+            if (unreadable) return CompletableFuture.completedFuture(null);
+            var result = new Int2ObjectOpenHashMap<@Nullable SectionBlocks>();
+            for (var iterator = ys.iterator(); iterator.hasNext(); ) {
+                var y = iterator.nextInt();
+                result.put(y, section(chunkX, y, chunkZ));
+            }
+            return CompletableFuture.completedFuture(result);
+        }
+
+        private SectionBlocks section(int chunkX, int sectionY, int chunkZ) {
+            return new FakeSection(this, chunkX, sectionY, chunkZ).snapshot();
+        }
+
+        // Walk until every section is known, as the service would over several ticks.
+        boolean settle(MissingSections missing) {
+            for (var i = 0; i < 1000; i++) {
+                var complete = missing.update(this, CAP, ENV);
+                sections.flush();
+                if (complete) return true;
+            }
+            return false;
+        }
+    }
+
+    // Builds a snapshot of a section of the world.
+    private record FakeSection(World world, int chunkX, int sectionY, int chunkZ) {
+        SectionBlocks snapshot() {
+            var blocks = new BlockRadioInfo[16 * 16 * 16];
+            var uniform = true;
+            for (var i = 0; i < blocks.length; i++) {
+                blocks[i] = world.blockAt(chunkX * 16 + (i & 15), sectionY * 16 + (i >> 8), chunkZ * 16 + ((i >> 4) & 15));
+                if (!blocks[i].equals(blocks[0])) uniform = false;
+            }
+            return uniform ? SectionBlocks.uniform(blocks[0]) : SectionBlocks.of(blocks);
+        }
+    }
+
+    private static MissingSections missing(World world, double fromX, double toX) {
+        var missing = MissingSections.of(
+            new Heights(world), new double[]{ fromX, TUNNEL + 1.5, 0.5 }, new double[]{ toX, TUNNEL + 1.5, 0.5 }
+        );
+        assertNotNull(missing);
+        return missing;
+    }
+
+    // The world's heights, as a TerrainView.
+    private record Heights(World world) implements TerrainView {
+        @Override
+        public int groundHeight(int x, int z) {
+            return world.groundHeight(x, z);
+        }
+
+        @Override
+        public int surfaceHeight(int x, int z) {
+            return world.groundHeight(x, z);
+        }
+
+        @Override
+        public BlockRadioInfo block(int x, int y, int z) {
+            return world.blockAt(x, y, z);
+        }
+    }
+
+    @Test
+    void readsTheSectionsAlongATunnel() {
+        var world = new World();
+        var missing = missing(world, 0.5, 1000.5);
+        assertTrue(world.settle(missing));
+
+        // The tunnel's sections in each unloaded chunk it passes through, and nothing else.
+        for (var chunkX = 2; chunkX <= 1000 / 16; chunkX++) {
+            assertTrue(missing.allowed().contains(LevelSections.key(chunkX, TUNNEL >> 4, 0)), "Chunk " + chunkX);
+            assertTrue(world.read.contains(ChunkPos.pack(chunkX, 0)), "Chunk " + chunkX);
+        }
+        assertFalse(missing.allowed().contains(LevelSections.key(1, TUNNEL >> 4, 0)), "Loaded chunks are read live");
+        assertEquals(1000 / 16 - 1, missing.allowed().size());
+    }
+
+    @Test
+    void asksForSoManySectionsAtOnce() {
+        // Both radios are in the tunnel: each asks for as many ahead of it.
+        var world = new World();
+        var missing = missing(world, 0.5, 1000.5);
+        assertFalse(missing.update(world, CAP, ENV));
+        world.sections.flush();
+        assertEquals(2 * MissingSections.LOOKAHEAD, world.read.size());
+    }
+
+    @Test
+    void stopsWhereTheSignalIsLost() {
+        // The tunnel ends 200 blocks in, and there's rock beyond.
+        var world = new World();
+        world.tunnelEnd = 200;
+        var missing = missing(world, 0.5, 2000.5);
+        assertTrue(world.settle(missing));
+        // The tunnel, and what was asked for ahead before the rock was known, from each end.
+        assertTrue(world.read.size() < 200 / 16 + 2 * MissingSections.LOOKAHEAD + 8, "Read " + world.read.size() + " chunks");
+    }
+
+    @Test
+    void sectionsWhichCantBeReadAreRock() {
+        var world = new World();
+        world.unreadable = true;
+        var missing = missing(world, 0.5, 2000.5);
+        assertTrue(world.settle(missing));
+        // What was asked for ahead before any arrived, from each end.
+        assertTrue(world.read.size() <= 2 * MissingSections.LOOKAHEAD, "Read " + world.read.size() + " chunks");
+    }
+
+    @Test
+    void stopsWhereTheRayComesOutAboveTheGround() {
+        // The ground drops below the tunnel 600 blocks in: from there, it's outdoors.
+        var world = new World();
+        world.valley = TUNNEL;
+        var missing = missing(world, 0.5, 1000.5);
+        assertTrue(world.settle(missing));
+        assertFalse(world.read.contains(ChunkPos.pack(600 / 16 + 1, 0)));
+        assertTrue(world.read.contains(ChunkPos.pack(600 / 16 - 1, 0)));
+    }
+
+    @Test
+    void radiosAboveTheGroundReadNothing() {
+        var world = new World();
+        assertNull(MissingSections.of(
+            new Heights(world), new double[]{ 0.5, GROUND + 1.5, 0.5 }, new double[]{ 1000.5, GROUND + 1.5, 0.5 }
+        ));
+    }
+}

@@ -116,7 +116,9 @@ On top of that, the signal takes the better of two paths:
   each block's attenuation × path length × fill fraction. Where a chunk isn't loaded we only have heightmaps, so the
   ray is classified as underground (rock), in a tree's crown (between the ground and canopy heightmaps: leaves at
   the top, mostly air further down), among plants (between the canopy and surface heightmaps: grass, crops, mostly
-  air), or in the open.
+  air), or in the open. From a radio below the ground (in a tunnel, a cave or a building), the blocks of unloaded
+  chunks the ray passes through below the ground are read from the saved chunks instead (see
+  [Blocks below the ground](#blocks-below-the-ground)), so a tunnel carries the signal whether or not anyone is there.
   An earlier version only walked real blocks within `block_radius` of each antenna and used heightmaps for the whole
   middle of the link, even through loaded chunks. A heightmap can't see a tunnel, so a straight 3×5 tunnel cut out
   at 134 blocks: past 2 × 64 blocks, the middle was assumed to be rock, at 7.4dB a block on the low band.
@@ -407,6 +409,40 @@ space strength, as the hill's heights were forgotten and fetched again. Now:
   kept only briefly (as any guess is: 20 ticks), so the link is traced again soon. A link which has never been traced
   with everything known is traced with what is, as before, so a far phone's first contact doesn't wait.
 
+### Blocks below the ground
+
+Heights can't see a tunnel: below the ground, an unloaded chunk is all rock to the model. So a tunnel only carried a
+signal as far as chunks were loaded, and as soon as a chunk in the middle unloaded, the link was cut (7.4dB a block of
+rock on the low band). Nobody need be there for a cell at one end of a tunnel to reach a phone at the other.
+
+So a link from a radio **below the ground of its own column** (in a tunnel, a cave, or under a roof) reads the blocks
+it passes through below the ground from the saved chunks, as vanilla's `ChunkScanAccess` reads heightmaps: the chunk's
+`Status`, `DataVersion` and `sections`, on the chunk IO thread, without loading it. Only the sections the ray passes
+through are kept (`LevelSections`), as `BlockRadioInfo` rather than block states, so a section of stone with ores in it
+is one value and needs nothing stored, and one with a tunnel through it a bit a block: half a KiB (2KiB at most for the
+odd section with many kinds of block in it). They share an LRU of `block_cache_sections` sections per level, 16,384
+by default. A man-made tunnel is always in chunks which have been saved, so this is exact. A chunk saved by an older
+version of the game is read without upgrading it, so a section whose block states don't all parse any more (blocks
+renamed since, or saved some other way) can't be read: it stays rock until someone goes there again, or the chunk is
+saved again.
+
+Which sections a link needs is found once its heights are known (`MissingSections`): from each radio below the
+ground, walk along the link while the ray stays below the ground, asking for the sections of unloaded chunks it passes
+through. The walk stops where the ray comes out above the ground (a hill further on is rock, as it was anyway), and
+where the signal would be lost however far it's traced: a section which can't be read (a chunk nobody saved) counts as
+rock, as it will in the trace. Sections not yet read are taken to be open while walking, so it can ask for those
+beyond them too: 16 at a time from each radio, as a long tunnel would otherwise need a round trip to disk for each. The
+link waits for them as it does for heights, for at most `lookup_timeout`.
+
+The trace reads only the sections that walk passed through, whatever else happens to be known: what other links read
+mustn't change a link's path, or it would come and go with them. If one of those was forgotten between the walk and the
+trace (the cache was full), the trace guesses it as rock and doesn't count as complete, so the link keeps its last
+complete path instead (`LinkCache`).
+
+Sections are forgotten when their chunk unloads, as it may have changed while loaded, and read again (with what was just
+saved: the IO thread answers a scan from its pending writes) if a link needs them. A chunk which unloads while it's
+being read has what was read thrown away.
+
 ### Distant Horizons
 
 DH's API (`DhApi.Delayed.terrainRepo`, API 7.1) works on dedicated servers: the implementation accepts any loaded
@@ -505,10 +541,11 @@ Everything lives under `[peripheral.radio]` in the server config:
 | `tick_budget` | 2000 | Microseconds per tick for evaluating links. |
 | `cache_ticks` | 100 | How long link results are reused. |
 | `move_tolerance` | 16 | How far (blocks) two radios may have moved since their link was traced for a packet between them to go at once with that path, while it's traced again in the background. 0 makes every such packet wait. |
-| `lookup_timeout` | 40 | Maximum ticks to wait for unloaded terrain heights. |
+| `lookup_timeout` | 40 | Maximum ticks to wait for unloaded terrain heights, and for the blocks below the ground a link from below the ground passes through. |
 | `use_generator`, `use_distant_horizons` | `true` | Enable those height sources. |
 | `generator_threads` | 2 | How many low-priority threads ask the world generator for heights, each for its own 1024-block areas. Takes effect at once. |
 | `height_cache_chunks` | 262144 | How many unloaded chunks' heights to remember per dimension (~1KiB each). The log warns when the links in use need more. |
+| `block_cache_sections` | 16384 | How many 16×16×16 sections of unloaded chunks' blocks to remember per dimension (0.5-2KiB each), read from disk for links from below the ground (see [Blocks below the ground](#blocks-below-the-ground)). 0 never reads them. |
 
 ### Keeping computers running
 

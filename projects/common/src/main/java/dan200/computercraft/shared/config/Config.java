@@ -62,6 +62,7 @@ public final class Config {
     public static int radioGeneratorThreads = 2;
     public static boolean radioUseDistantHorizons = true;
     public static int radioHeightCacheChunks = 262_144;
+    public static int radioBlockCacheSections = 16_384;
     public static int maxNotesPerTick = 8;
     public static int monitorDistance = 65;
     public static long monitorBandwidth = 1_000_000;

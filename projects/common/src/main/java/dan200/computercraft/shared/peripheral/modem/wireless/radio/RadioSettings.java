@@ -38,6 +38,8 @@ import java.util.Map;
  * @param useGenerator       Whether to ask the chunk generator about terrain we have no other data for.
  * @param useDistantHorizons Whether to read terrain from Distant Horizons.
  * @param heightCacheChunks  How many unloaded chunks' terrain heights to remember in each level.
+ * @param blockCacheSections How many sections of unloaded chunks' blocks to remember in each level, read for links
+ *                           from below the ground; 0 never reads them.
  * @param generatorThreads   How many threads ask the world generator for terrain heights.
  */
 public record RadioSettings(
@@ -58,7 +60,8 @@ public record RadioSettings(
     boolean useGenerator,
     boolean useDistantHorizons,
     int heightCacheChunks,
-    int generatorThreads
+    int generatorThreads,
+    int blockCacheSections
 ) {
     /**
      * The weakest signal a wireless modem on a placed computer can hear, in dBm. Weaker devices hear less (see
@@ -109,7 +112,8 @@ public record RadioSettings(
             Config.radioUseGenerator,
             Config.radioUseDistantHorizons,
             Config.radioHeightCacheChunks,
-            Config.radioGeneratorThreads
+            Config.radioGeneratorThreads,
+            Config.radioBlockCacheSections
         );
     }
 

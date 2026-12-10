@@ -9,6 +9,7 @@ import org.jspecify.annotations.Nullable;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -119,20 +120,54 @@ final class LinkCache<K> {
      * @return The path to use.
      */
     LinkPath settle(K key, boolean complete, Predicate<LinkPath> serves, long now, long lifetime, Supplier<LinkPath> trace) {
+        return settle(key, complete, serves, now, lifetime, trace, () -> true);
+    }
+
+    /**
+     * Find a link's path, as {@link #settle(Object, boolean, Predicate, long, long, Supplier)}, where whether all of
+     * its terrain was known may only turn out while it's traced: something we checked for beforehand may have been
+     * forgotten by then. If it was, the path it had when it was last traced with everything known is used instead, if
+     * it serves everything waiting for it.
+     *
+     * @param key        The link.
+     * @param complete   Whether all the terrain along it is known.
+     * @param serves     Whether a path serves everything waiting for the link.
+     * @param now        The current tick.
+     * @param lifetime   How long a path traced with all of its terrain known is used for, in ticks.
+     * @param trace      Trace the link.
+     * @param stillKnown After tracing it, whether all its terrain was still known.
+     * @return The path to use.
+     */
+    LinkPath settle(
+        K key, boolean complete, Predicate<LinkPath> serves, long now, long lifetime, Supplier<LinkPath> trace, BooleanSupplier stillKnown
+    ) {
         if (!complete) {
-            CachedLink previous;
-            synchronized (links) {
-                previous = links.get(key);
-            }
-            if (previous != null && previous.complete() && serves.test(previous.path())) {
-                put(key, new CachedLink(previous.path(), now, now + Math.min(lifetime, GUESS_TICKS), true));
-                return previous.path();
+            var previous = previousComplete(key, serves);
+            if (previous != null) {
+                put(key, new CachedLink(previous, now, now + Math.min(lifetime, GUESS_TICKS), true));
+                return previous;
             }
         }
 
         var path = trace.get();
+        if (complete && !stillKnown.getAsBoolean()) {
+            complete = false;
+            var previous = previousComplete(key, serves);
+            if (previous != null) {
+                put(key, new CachedLink(previous, now, now + Math.min(lifetime, GUESS_TICKS), true));
+                return previous;
+            }
+        }
         put(key, new CachedLink(path, now, now + (complete ? lifetime : Math.min(lifetime, GUESS_TICKS)), complete));
         return path;
+    }
+
+    private @Nullable LinkPath previousComplete(K key, Predicate<LinkPath> serves) {
+        CachedLink previous;
+        synchronized (links) {
+            previous = links.get(key);
+        }
+        return previous != null && previous.complete() && serves.test(previous.path()) ? previous.path() : null;
     }
 
     private void put(K key, CachedLink link) {

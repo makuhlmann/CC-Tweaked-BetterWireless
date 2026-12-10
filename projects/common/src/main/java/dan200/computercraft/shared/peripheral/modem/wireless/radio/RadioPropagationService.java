@@ -56,7 +56,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  *     (but never into the next tick). Anything left over waits until then.</li>
  *     <li>Chunks are never loaded. If a link crosses chunks we know nothing about, we ask the
  *     {@linkplain HeightSource height sources} in the background and evaluate the link once they reply, or guess
- *     after a timeout.</li>
+ *     after a timeout. A link from a radio below the ground (in a tunnel, a cave or a building) also waits for the
+ *     blocks of the unloaded chunks it passes through below the ground (see {@link MissingSections}).</li>
  * </ul>
  * <p>
  * Packets from ender modems also cross into other dimensions, where only other ender modems hear them. The signal
@@ -102,6 +103,7 @@ public final class RadioPropagationService {
     private final RecentLinks recent = new RecentLinks(MAX_CACHED_LINKS);
     private final ArrayDeque<Evaluation> pending = new ArrayDeque<>();
     private final Map<ResourceKey<Level>, LevelHeights> heights = new ConcurrentHashMap<>();
+    private final Map<ResourceKey<Level>, LevelSections> sections = new ConcurrentHashMap<>();
 
     /** Written on the server thread, read by computer threads when transmitting. */
     private volatile RadioSettings settings = RadioSettings.fromConfig();
@@ -117,6 +119,9 @@ public final class RadioPropagationService {
 
     /** How many chunks' heights each level remembers. This is only used on the server thread. */
     private int heightCacheChunks = settings.heightCacheChunks();
+
+    /** How many sections' blocks each level remembers. This is only used on the server thread. */
+    private int blockCacheSections = settings.blockCacheSections();
 
     private volatile long lastErrorLog = Long.MIN_VALUE;
 
@@ -343,6 +348,9 @@ public final class RadioPropagationService {
         /** The radios to remember the path for. */
         final List<Ends> ends = new ArrayList<>(1);
         @Nullable MissingChunks missing;
+        /** The sections it waits for, if one of its radios is below the ground, once its heights are known. */
+        @Nullable MissingSections sections;
+        boolean sectionsChecked;
         /** The largest budget of anything waiting for the link: how far to trace it. */
         double budget;
 
@@ -513,6 +521,9 @@ public final class RadioPropagationService {
     public void onChunkUnload(LevelChunk chunk) {
         if (!(chunk.getLevel() instanceof ServerLevel level)) return;
         getHeights(level).put(chunk.getPos().pack(), ChunkHeights.of(chunk));
+        // Its blocks may have changed while it was loaded.
+        var levelSections = sections.get(level.dimension());
+        if (levelSections != null) levelSections.forget(chunk.getPos().pack());
     }
 
     public void close() {
@@ -537,6 +548,10 @@ public final class RadioPropagationService {
         if (settings.heightCacheChunks() != heightCacheChunks) {
             heightCacheChunks = settings.heightCacheChunks();
             for (var levelHeights : heights.values()) levelHeights.setCapacity(heightCacheChunks);
+        }
+        if (settings.blockCacheSections() != blockCacheSections) {
+            blockCacheSections = settings.blockCacheSections();
+            for (var levelSections : sections.values()) levelSections.setCapacity(blockCacheSections);
         }
         // Or with another number of threads to ask the world generator with. Those we have finish what they've been
         // given, and then stop on their own.
@@ -784,8 +799,11 @@ public final class RadioPropagationService {
     private boolean tryEvaluate(Evaluation evaluation) {
         var level = evaluation.level;
         var heights = getHeights(level);
-        var terrain = new LevelTerrainView(level, heights);
+        var levelSections = settings.blockCacheSections() > 0 ? getSections(level) : null;
+        var terrain = new LevelTerrainView(level, heights, levelSections);
         var env = settings.environment();
+        var from = evaluation.from;
+        var to = evaluation.to;
 
         // Work out which chunks we need, and request any we don't know about.
         var missing = evaluation.missing;
@@ -797,10 +815,22 @@ public final class RadioPropagationService {
             chunk -> heights.request(chunk, sources, generatorThreads.forChunk(ChunkPos.getX(chunk), ChunkPos.getZ(chunk)))
         );
 
-        if (!complete && tick - evaluation.started < settings.lookupTimeoutTicks()) return false;
+        // Then, from a radio below the ground, the blocks of the unloaded chunks the link passes through below it.
+        // Where those are depends on the heights, so this waits for them.
+        if (complete && levelSections != null) {
+            if (!evaluation.sectionsChecked) {
+                evaluation.sectionsChecked = true;
+                evaluation.sections = MissingSections.of(terrain, new double[]{ from.x, from.y, from.z }, new double[]{ to.x, to.y, to.z });
+            }
+            var needed = evaluation.sections;
+            if (needed != null) {
+                complete = needed.update(terrain, evaluation.budget, env);
+                levelSections.flush();
+                terrain.useSections(needed.allowed());
+            }
+        }
 
-        var from = evaluation.from;
-        var to = evaluation.to;
+        if (!complete && tick - evaluation.started < settings.lookupTimeoutTicks()) return false;
 
         // With some of its terrain missing, a link which was traced with everything known before keeps that path, and
         // either way it's traced again soon (see LinkCache). Links between dimensions are mostly between computers which
@@ -808,7 +838,9 @@ public final class RadioPropagationService {
         var cacheTicks = evaluation.crossDimension ? settings.crossCacheTicks() : settings.cacheTicks();
         var path = links.settle(
             evaluation.key, complete, p -> servesAll(p, evaluation), tick, cacheTicks,
-            () -> PropagationModel.trace(from.x, from.y, from.z, to.x, to.y, to.z, evaluation.budget, env, terrain)
+            () -> PropagationModel.trace(from.x, from.y, from.z, to.x, to.y, to.z, evaluation.budget, env, terrain),
+            // A section we checked for may have been forgotten since, and its blocks guessed.
+            () -> !terrain.missedSection()
         );
         evaluating.remove(evaluation.key);
         for (var ends : evaluation.ends) {
@@ -874,5 +906,9 @@ public final class RadioPropagationService {
     private LevelHeights getHeights(ServerLevel level) {
         // Once a chunk's heights arrive, a link waiting for them can be traced, without waiting for the next tick.
         return heights.computeIfAbsent(level.dimension(), k -> new LevelHeights(level, settings.heightCacheChunks(), this::wake));
+    }
+
+    private LevelSections getSections(ServerLevel level) {
+        return sections.computeIfAbsent(level.dimension(), k -> new LevelSections(LevelSections.disk(level), settings.blockCacheSections(), this::wake));
     }
 }
