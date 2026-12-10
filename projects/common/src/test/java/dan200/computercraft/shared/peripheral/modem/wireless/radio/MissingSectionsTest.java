@@ -28,16 +28,20 @@ class MissingSectionsTest {
      * west of X 32 are loaded; the rest are read through a {@link LevelSections} whose reads we answer from the same
      * world.
      */
-    private static final class World implements MissingSections.Lookup, LevelSections.Reader {
+    private static class World implements MissingSections.Lookup, LevelSections.Reader {
         final LevelSections sections = new LevelSections(this, 1 << 16, () -> { });
         final LongOpenHashSet read = new LongOpenHashSet();
         int tunnelEnd = 2000;
         boolean unreadable;
         /** How high the ground is over the tunnel, east of X 600: a valley, where the tunnel comes out. */
         int valley = GROUND;
+        /** Whether the tunnel turns north at X 300, rather than going straight on. */
+        boolean bend;
 
         boolean isTunnel(int x, int y, int z) {
-            return x >= 0 && x < tunnelEnd && z >= -1 && z <= 1 && y >= TUNNEL && y < TUNNEL + 3;
+            if (y < TUNNEL || y >= TUNNEL + 3) return false;
+            if (bend) return (x >= 0 && x <= 301 && z >= -1 && z <= 1) || (x >= 299 && x <= 301 && z >= -1 && z < 300);
+            return x >= 0 && x < tunnelEnd && z >= -1 && z <= 1;
         }
 
         BlockRadioInfo blockAt(int x, int y, int z) {
@@ -187,8 +191,10 @@ class MissingSectionsTest {
         world.unreadable = true;
         var missing = missing(world, 0.5, 2000.5);
         assertTrue(world.settle(missing));
-        // What was asked for ahead before any arrived, from each end.
-        assertTrue(world.read.size() <= 2 * MissingSections.LOOKAHEAD, "Read " + world.read.size() + " chunks");
+        // What was asked for ahead before any arrived, from each end, and by the search for a way along the tunnel.
+        assertTrue(
+            world.read.size() <= 2 * MissingSections.LOOKAHEAD + MissingSections.CORRIDOR_LOOKAHEAD, "Read " + world.read.size() + " chunks"
+        );
     }
 
     @Test
@@ -227,6 +233,73 @@ class MissingSectionsTest {
             }
         };
         assertNull(MissingSections.of(ceiling, new double[]{ 0.5, TUNNEL + 1.5, 0.5 }, new double[]{ 1000.5, TUNNEL + 1.5, 0.5 }));
+    }
+
+    @Test
+    void readsTheSectionsRoundABend() {
+        // Both ends are underground and the straight way between them is rock: the way round the bend is searched for.
+        var world = new World();
+        world.bend = true;
+        var missing = MissingSections.of(new Heights(world), new double[]{ 0.5, TUNNEL + 1.5, 0.5 }, new double[]{ 300.5, TUNNEL + 1.5, 290.5 });
+        assertNotNull(missing);
+        assertTrue(world.settle(missing));
+        assertNull(missing.mouthLink());
+        for (var chunkX = 2; chunkX <= 300 / 16; chunkX++) {
+            assertTrue(missing.allowed().contains(LevelSections.key(chunkX, TUNNEL >> 4, 0)), "Along X, chunk " + chunkX);
+        }
+        for (var chunkZ = 1; chunkZ < 290 / 16; chunkZ++) {
+            assertTrue(missing.allowed().contains(LevelSections.key(300 >> 4, TUNNEL >> 4, chunkZ)), "Along Z, chunk " + chunkZ);
+        }
+
+        // And the trace finds the same way, from what was read.
+        var terrain = new Known(world, missing);
+        var path = PropagationModel.trace(0.5, TUNNEL + 1.5, 0.5, 300.5, TUNNEL + 1.5, 290.5, 200, ENV, terrain);
+        assertNotNull(path.corridor());
+        assertTrue(path.evaluate(1800).corridor() < 200, "Round the bend: " + path.evaluate(1800));
+    }
+
+    @Test
+    void waitsForWhatItAskedFor() {
+        var world = new World() {
+            int asked;
+
+            @Override
+            public boolean request(long chunk, int sectionY) {
+                asked++;
+                return super.request(chunk, sectionY);
+            }
+        };
+        world.bend = true;
+        var missing = MissingSections.of(new Heights(world), new double[]{ 0.5, TUNNEL + 1.5, 0.5 }, new double[]{ 300.5, TUNNEL + 1.5, 290.5 });
+        assertNotNull(missing);
+        assertFalse(missing.update(world, CAP, ENV));
+        var asked = world.asked;
+        assertTrue(asked > 0);
+        // Nothing has been read yet (it isn't flushed): so nothing is walked again, and nothing more asked for.
+        assertFalse(missing.update(world, CAP, ENV));
+        assertEquals(asked, world.asked);
+    }
+
+    // The world as the trace sees it: loaded chunks, and the sections a walk allowed it to read.
+    private record Known(World world, MissingSections missing) implements TerrainView {
+        @Override
+        public int groundHeight(int x, int z) {
+            return world.groundHeight(x, z);
+        }
+
+        @Override
+        public int surfaceHeight(int x, int z) {
+            return world.groundHeight(x, z);
+        }
+
+        @Override
+        public @org.jspecify.annotations.Nullable BlockRadioInfo block(int x, int y, int z) {
+            if (world.isLoaded(x >> 4, z >> 4)) return world.blockAt(x, y, z);
+            if (!missing.allowed().contains(LevelSections.key(x >> 4, y >> 4, z >> 4))) return null;
+            var sections = world.sections.get(ChunkPos.pack(x >> 4, z >> 4));
+            var section = sections == null ? null : sections.get(y >> 4);
+            return section == null ? null : section.get(x, y, z);
+        }
     }
 
     @Test

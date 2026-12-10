@@ -214,6 +214,65 @@ link along a 1km 3×3 tunnel went from about 30µs to 54µs, and 100 blocks of 1
 radio below the ground, so nothing is measured) and indoors through a town of small houses (whose rooms are measured,
 but are too short to pass their breakpoints) didn't change beyond the noise (49-61µs and 37-44µs).
 
+### Round bends, and out of tunnels' mouths
+
+A tunnel which bends puts rock in the straight path. So from a radio **underground**, whose straight way to the other
+end is blocked, the trace looks for a way along the tunnels (`CorridorSearch`, which finds a `Corridor`): round their
+bends to the other end, or out of a tunnel's mouth and on over the open ground. Underground means below the ground of
+its column with natural rock or earth over it: at least 3 of the first 8 blocks above the space it's in, not built
+blocks. So a radio in a tunnel or a mine counts, and one indoors (roofs and floors are built) or in a basement doesn't:
+indoor links are as they were. If both ends are underground, the search starts from the one first in X, then Y, then Z,
+so a link is the same either way round. It only starts from a tunnel or a room (walls within 8 blocks each side along
+one way, and a floor and a ceiling), not from an open cave, where every ray runs a long way and there's no tunnel to
+follow.
+
+From the radio, and then from each place the way turns, a fan of 162 rays is cast (every 11.25° round, at pitches of 0,
+±20° and ±45°, and straight up and down) through open blocks, up to 96 blocks, until each meets a wall or comes out
+above the ground (a mouth). Those which bring the way nearest the other end are tried first, depth first, up to 3 from
+each place (a branch which ends is backed out of), never turning back more than 110°. The best few are nudged by up to
+4° round and 10° up or down, so a tunnel running between the fan's directions is followed as far as it goes rather
+than left after 15-25 blocks. Each turn is placed in the middle of the tunnel across the way, so the way doesn't zigzag
+between the walls, and from each, the search looks for a clear view of the other end, or of the open air. Then each
+place whose neighbours see each other is left out. The search is bounded by what it reads (40,000 blocks, and 48
+fans), not how far it goes, and depends on nothing but the blocks: not the link's budget, nor which way round it's
+traced.
+
+The way's loss at a frequency is free space over its whole unfolded length, the tunnels' walls as a waveguide (measured
+along each leg as the straight path's are), what it passes through, and its turns. A turn costs the better of two
+things, their powers added:
+
+- **Glancing off the outer wall**: Fresnel's coefficient for the wall's material at half the turn. A gentle bend keeps
+  the signal so: about 0.07dB a degree for stone, so a long curve through 90° costs some 7dB. A tunnel winding by 10°
+  and back 5° every 100 blocks, over 1km, loses 2dB more than a straight one at 800MHz, and 4dB at 1800MHz. But walls of
+  blocks only turn a signal sharply by facing it at an angle, which they never do, so a turn sharper than 30° costs a
+  decibel more for each degree beyond, which leaves sharp corners to:
+- **Diffraction round the inner corner**, as over a knife edge bent through the turn: `ν = θ √(2 d₁ d₂ / (λ (d₁ + d₂)))`,
+  with the legs either side. A right angle with 30m legs costs 33dB at 450MHz, 36 at 900MHz and 41 at 2.4GHz, and more
+  the further round the corner the other end is.
+
+These turn losses are modelled, not fitted to measurements. They're the right size: the US Bureau of Mines' assessment
+of leaky feeder systems found one bend cost 35dB at 415MHz, and NIOSH's measurements round right-angled turns in mines
+found every frequency they tried fell to their equipment's noise floor within 30-60m of the turn. And gentle bends cost
+little, as in measured curved tunnels.
+
+A way out of a mouth goes on from there as any other link does: the mouth-to-other-end path is traced as usual (but
+without looking for another way along tunnels, so two separate tunnel systems aren't joined up through the open air),
+and the way's loss is that path's, plus the spreading the signal did along the tunnel before it got there
+(`20 log((d_tunnel + d_outside) / d_outside)`), plus what it takes to turn from the tunnel's way out towards the other
+end: diffraction round the mouth's rim, with the last leg and the distance on. Straight in front of the mouth that's
+nothing, so a tunnel beams its signal out along its axis; well to the side, tens of dB. A cell outside a tunnel's mouth
+reaches a phone inside it the same way. Before the link is traced, it waits for the heights between the mouth and the
+other end too, as it does for its own.
+
+The way's power adds to the direct path's and the reflections'. Where the straight way is clear (to the other end, or
+out into the open), there's no search: the direct path is that way.
+
+Measured offline on a server-like mix of links (warm, best of five rounds of 300): a link round a right-angled corner of
+3×3 tunnel, 300 blocks each way, takes about 0.2ms to trace; along 1km of the winding tunnel above, about 0.5ms (each
+was about 40µs before, finding no way). A straight 1km tunnel went from 87µs to 97µs (checking that its way is clear).
+Links outdoors (74-79µs) and indoors through a town (47-61µs) didn't change beyond the noise, and a radio in an open
+cave with no way out (28µs) doesn't search at all.
+
 ### Antenna position
 
 A modem's `getPosition()` is the corner of the block it is attached to (or of its turtle). The distance passed to
@@ -491,6 +550,14 @@ rock, as it will in the trace. Sections not yet read are taken to be open while 
 beyond them too: 16 at a time from each radio, as a long tunnel would otherwise need a round trip to disk for each. The
 link waits for them as it does for heights, for at most `lookup_timeout`.
 
+From a radio underground, the search for a way along tunnels (see [Round bends](#round-bends-and-out-of-tunnels-mouths))
+is run here too, as the trace will run it, so the sections it reads are read first: a block it meets and doesn't know
+stops it, once the rays from where it is have all been cast, and it asks for those sections, and those up to 48 blocks
+further along each ray which met one (32 at a time). Sections which can't be read are rock to it, as they are to the
+trace. Once it gets all the way, a way out of a mouth makes the link wait for the heights between the mouth and the other
+end too. A link isn't walked again until something it asked for has arrived, as links are looked at again whenever
+anything arrives, and the search can read thousands of blocks.
+
 The trace reads only the sections that walk passed through, whatever else happens to be known: what other links read
 mustn't change a link's path, or it would come and go with them. If one of those was forgotten between the walk and the
 trace (the cache was full), the trace guesses it as rock and doesn't count as complete, so the link keeps its last
@@ -638,11 +705,13 @@ every few minutes).
 
 ## 6. Limitations and future work
 
-- **Tunnels only carry the straight path.** A bend puts rock in the ray, and the one reflection near each end rarely
-  gets round it; nor does a signal come out of a tunnel's mouth towards anything not in line with the tunnel. Following
-  a tunnel round its bends (a path along it, with a loss for each turn) and out of its mouths would fix both. The
-  tunnel is measured along axis-aligned lines, so a tunnel running diagonally reads up to √2 times as wide as it is,
-  and measuring every fourth block misses changes in between.
+- **Ways along tunnels are searched for, not exact.** Only from a radio underground (not indoors, nor in an open cave),
+  only one way (the first the search finds, not the best), out of at most one tunnel (a way out of a mouth doesn't go
+  into another tunnel through the open air), and within a bounded search: a long, branching mine may need more than it
+  reads, and then has no way. Turn losses are modelled, not fitted to measurements. The tunnel is measured along
+  axis-aligned lines, so a tunnel running diagonally reads up to √2 times as wide as it is, and measuring every fourth
+  block misses changes in between. Before the link is traced, the search runs once per walk while it waits for
+  sections; a long tunnel in unloaded chunks needs several round trips to disk, each asking for up to 32 sections.
 - **One reflection, near the ends, off axis-aligned walls.** Signals reflect once off vertical block faces within 24
   blocks of an end; not twice, not off sloped or diagonal surfaces, and not with diffuse scattering. Whether a wall
   covers the Fresnel zone is judged from how far it reaches along and up from the point the path meets it, so windows

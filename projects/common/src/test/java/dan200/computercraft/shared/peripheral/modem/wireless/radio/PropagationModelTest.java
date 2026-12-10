@@ -259,9 +259,103 @@ public class PropagationModelTest {
         // Under a roof, 20km from the other radio across flat ground: lost over the ground (160dB), though not in free
         // space. Only a link mostly below the ground may run along a tunnel, and be walked as if in free space.
         var terrain = new FakeTerrain((x, z) -> x >= -3 && x <= 3 && z >= -3 && z <= 3 ? GROUND + 5 : GROUND);
+        // A room, with a roof of planks.
+        terrain.solid = (x, y, z) -> {
+            if (x < -3 || x > 3 || z < -3 || z > 3 || y < GROUND) return null;
+            return y == GROUND + 4 ? BlockRadioInfo.built(RadioMaterial.WOOD) : BlockRadioInfo.AIR;
+        };
         assertTrue(PropagationModel.isEnclosed(terrain, 0.5, GROUND + 1.5, 0.5));
+        assertFalse(PropagationModel.isUnderground(terrain, 0.5, GROUND + 1.5, 0.5));
         var path = PropagationModel.trace(0.5, GROUND + 1.5, 0.5, 20000.5, GROUND + 1.5, 0.5, 130, ENV, terrain);
         assertFalse(path.walked());
+    }
+
+    /**
+     * Tunnels 3 wide and 3 tall, 50 blocks underground, along the segments between some points {@code (x, z)}.
+     *
+     * @param points The points.
+     * @return The terrain.
+     */
+    private static FakeTerrain tunnels(double... points) {
+        var terrain = new FakeTerrain((x, z) -> GROUND + 50);
+        terrain.solid = (x, y, z) -> {
+            if (y < GROUND || y >= GROUND + 3) return null;
+            for (var i = 0; i + 3 < points.length; i += 2) {
+                var ax = points[i];
+                var az = points[i + 1];
+                var dx = points[i + 2] - ax;
+                var dz = points[i + 3] - az;
+                var t = Math.clamp(((x + 0.5 - ax) * dx + (z + 0.5 - az) * dz) / (dx * dx + dz * dz), 0, 1);
+                if (Math.hypot(x + 0.5 - (ax + t * dx), z + 0.5 - (az + t * dz)) <= 1.5) return BlockRadioInfo.AIR;
+            }
+            return null;
+        };
+        return terrain;
+    }
+
+    @Test
+    public void tunnelsCarryRoundTheirCorners() {
+        var terrain = tunnels(0, 0.5, 300, 0.5, 300, 300);
+        var link = PropagationModel.evaluate(0.5, GROUND + 1.5, 0.5, 300.5, GROUND + 1.5, 290.5, CELLULAR, BUDGET + 200, ENV, terrain);
+        // Straight through, it's 400 blocks of rock; round the corner, free space over 590m, the tunnel's walls, and the
+        // corner.
+        assertTrue(link.corridor() < link.through(), "Round the corner: " + link);
+        var length = RadioMath.freeSpaceLoss(590, CELLULAR);
+        assertTrue(link.loss() > length + 30 && link.loss() < length + 60, "A right angle costs 30-60dB: " + link);
+    }
+
+    @Test
+    public void tunnelsAreReciprocalRoundTheirCorners() {
+        var terrain = tunnels(0, 0.5, 300, 0.5, 300, 300);
+        for (var frequency : new double[]{ 450, 1800 }) {
+            var there = PropagationModel.evaluate(0.5, GROUND + 1.5, 0.5, 300.5, GROUND + 1.5, 290.5, frequency, BUDGET + 200, ENV, terrain);
+            var back = PropagationModel.evaluate(300.5, GROUND + 1.5, 290.5, 0.5, GROUND + 1.5, 0.5, frequency, BUDGET + 200, ENV, terrain);
+            assertEquals(there.loss(), back.loss(), 1e-6, frequency + "MHz");
+        }
+    }
+
+    @Test
+    public void gentleBendsCostLittle() {
+        // The same length of tunnel, straight, and bending by 10° every 100 blocks.
+        var straight = tunnels(0, 0.5, 600, 0.5);
+        var bends = new double[14];
+        var x = 0.0;
+        var z = 0.5;
+        var heading = 0.0;
+        for (var i = 0; i < 7; i++) {
+            bends[2 * i] = x;
+            bends[2 * i + 1] = z;
+            x += 100 * Math.cos(heading);
+            z += 100 * Math.sin(heading);
+            heading += Math.toRadians(10);
+        }
+        var bent = tunnels(bends);
+        var end = new double[]{ bends[12] - 2 * Math.cos(heading - Math.toRadians(10)), bends[13] - 2 * Math.sin(heading - Math.toRadians(10)) };
+        var bentLink = PropagationModel.evaluate(0.5, GROUND + 1.5, 0.5, end[0], GROUND + 1.5, end[1], CELLULAR, BUDGET + 200, ENV, bent);
+        var straightLink = PropagationModel.evaluate(0.5, GROUND + 1.5, 0.5, 598.5, GROUND + 1.5, 0.5, CELLULAR, BUDGET + 200, ENV, straight);
+        assertTrue(bentLink.loss() < straightLink.loss() + 10, "Five 10° bends: " + bentLink + " against " + straightLink);
+    }
+
+    @Test
+    public void outOfATunnelsMouth() {
+        // The hill ends at X 100, where the tunnel comes out into a valley at its floor's level.
+        var terrain = new FakeTerrain((x, z) -> x < 100 ? GROUND + 50 : GROUND);
+        terrain.solid = (x, y, z) -> x >= -1 && x <= 120 && z >= -1 && z <= 1 && y >= GROUND && y < GROUND + 3 ? BlockRadioInfo.AIR : null;
+
+        // In front of the mouth, the straight way goes out of it.
+        var ahead = PropagationModel.trace(0.5, GROUND + 1.5, 0.5, 600.5, GROUND + 1.5, 0.5, BUDGET + 200, ENV, terrain);
+        assertNull(ahead.corridor());
+
+        // To the side, 400 blocks from the mouth, out of it and round: more the further round.
+        double[] side = { 100 + 400 * Math.cos(Math.toRadians(15)), 0.5 + 400 * Math.sin(Math.toRadians(15)) };
+        double[] round = { 100 + 400 * Math.cos(Math.toRadians(60)), 0.5 + 400 * Math.sin(Math.toRadians(60)) };
+        var aside = PropagationModel.evaluate(0.5, GROUND + 1.5, 0.5, side[0], GROUND + 1.5, side[1], CELLULAR, BUDGET + 200, ENV, terrain);
+        var around = PropagationModel.evaluate(0.5, GROUND + 1.5, 0.5, round[0], GROUND + 1.5, round[1], CELLULAR, BUDGET + 200, ENV, terrain);
+        assertTrue(aside.corridor() < aside.through(), "Out of the mouth: " + aside);
+        assertTrue(around.corridor() > aside.corridor() + 10, "Further round the mouth: " + around + " against " + aside);
+        // Both ways round the same.
+        var back = PropagationModel.evaluate(side[0], GROUND + 1.5, side[1], 0.5, GROUND + 1.5, 0.5, CELLULAR, BUDGET + 200, ENV, terrain);
+        assertEquals(aside.loss(), back.loss(), 1e-6);
     }
 
     @Test

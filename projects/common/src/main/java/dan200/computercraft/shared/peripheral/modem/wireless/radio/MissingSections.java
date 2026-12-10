@@ -27,6 +27,15 @@ import java.util.List;
  * <p>
  * The trace only reads the sections the last walk passed through ({@link #allowed()}): what other links happened to
  * read must not change this one's path.
+ * <p>
+ * From a radio underground whose straight way is blocked, the trace looks for a way along tunnels (see
+ * {@link CorridorSearch}): round their bends, or out of a mouth. So the same search is run here first, reading the
+ * sections it needs: one which it meets and doesn't know stops it (once the rays from where it is have all been cast),
+ * and it asks for that, and those ahead along the ray which met it. Once it gets all the way, a way out of a mouth needs
+ * the heights between the mouth and the other end too ({@link #mouthLink()}).
+ * <p>
+ * A walk which asked for sections isn't walked again until one of them has arrived: links are looked at again each time
+ * anything arrives, and the search can read thousands of blocks.
  */
 final class MissingSections {
     /** How many sections we don't know to ask for at once, along each radio's ray. */
@@ -94,12 +103,26 @@ final class MissingSections {
         }
     }
 
+    /** How many sections the search for a way along tunnels may ask for at once. */
+    static final int CORRIDOR_LOOKAHEAD = 32;
+
+    /** How far ahead along a ray to ask for sections, once it meets one we don't know, in blocks. */
+    private static final int AHEAD = 48;
+
     /** Each enclosed radio and the other end: {@code x, y, z} of each. */
     private final List<double[]> rays;
+    /** The radio underground to look for a way along tunnels from, and the other end, or {@code null}. */
+    private final double @Nullable [] corridor;
     private LongSet allowed = LongSets.EMPTY_SET;
 
-    private MissingSections(List<double[]> rays) {
+    /** The sections the last walk asked for, as {@code chunk, sectionY}, and whether it was refused any. */
+    private List<long[]> pending = List.of();
+    private boolean refused;
+    private double @Nullable [] mouthLink;
+
+    private MissingSections(List<double[]> rays, double @Nullable [] corridor) {
         this.rays = rays;
+        this.corridor = corridor;
     }
 
     /**
@@ -114,7 +137,24 @@ final class MissingSections {
         var rays = new ArrayList<double[]>(2);
         if (PropagationModel.isEnclosed(terrain, a[0], a[1], a[2])) rays.add(new double[]{ a[0], a[1], a[2], b[0], b[1], b[2] });
         if (PropagationModel.isEnclosed(terrain, b[0], b[1], b[2])) rays.add(new double[]{ b[0], b[1], b[2], a[0], a[1], a[2] });
-        return rays.isEmpty() ? null : new MissingSections(rays);
+        if (rays.isEmpty()) return null;
+
+        // As the trace will choose it.
+        var start = PropagationModel.corridorStart(terrain, a[0], a[1], a[2], b[0], b[1], b[2]);
+        var corridor = start < 0 ? null : start == 0
+            ? new double[]{ a[0], a[1], a[2], b[0], b[1], b[2] }
+            : new double[]{ b[0], b[1], b[2], a[0], a[1], a[2] };
+        return new MissingSections(rays, corridor);
+    }
+
+    /**
+     * Where the way along tunnels the last walk found comes out of a tunnel's mouth, and where the other end is, if it
+     * does: the link waits for the heights between them too.
+     *
+     * @return The mouth and the other end, {@code x, y, z} of each, or {@code null}.
+     */
+    double @Nullable [] mouthLink() {
+        return mouthLink;
     }
 
     /**
@@ -136,18 +176,141 @@ final class MissingSections {
      * @return Whether every section the walks passed through is known (or known to be unreadable).
      */
     boolean update(Lookup lookup, double cap, RadioEnvironment env) {
-        var allowed = new LongOpenHashSet();
+        // Nothing we asked for has arrived (and we weren't refused any): walking again would find the same.
+        if (!pending.isEmpty() && !refused && !anyArrived(lookup)) return false;
+
+        var pass = new Pass(lookup);
         var complete = true;
         for (var ray : rays) {
-            var walk = new Walk(lookup, allowed, cap, env, ray);
+            var walk = new Walk(pass, cap, env, ray);
             VoxelRay.traverse(ray[0], ray[1], ray[2], ray[3], ray[4], ray[5], walk.length, walk);
             if (walk.missing > 0) complete = false;
         }
-        this.allowed = allowed;
+
+        double[] mouth = null;
+        var corridor = this.corridor;
+        if (corridor != null) {
+            var world = new SearchWorld(pass);
+            var result = CorridorSearch.find(
+                world, new double[]{ corridor[0], corridor[1], corridor[2] }, new double[]{ corridor[3], corridor[4], corridor[5] }, env
+            );
+            if (result.outcome() == CorridorSearch.Outcome.INCOMPLETE || world.missing > 0) complete = false;
+            var found = result.corridor();
+            var at = found == null ? null : found.mouth();
+            if (at != null) mouth = new double[]{ at[0], at[1], at[2], corridor[3], corridor[4], corridor[5] };
+        }
+
+        allowed = pass.allowed;
+        pending = pass.pending;
+        refused = pass.refused;
+        mouthLink = complete ? mouth : null;
         return complete;
     }
 
+    private boolean anyArrived(Lookup lookup) {
+        for (var section : pending) {
+            var known = lookup.sections(section[0]);
+            if (known != null && known.knows((int) section[1])) return true;
+        }
+        return false;
+    }
+
+    /** What one walk along a link (and search for a way along tunnels) reads and asks for. */
+    private static final class Pass {
+        final Lookup lookup;
+        final LongOpenHashSet allowed = new LongOpenHashSet();
+        final List<long[]> pending = new ArrayList<>();
+        boolean refused;
+
+        Pass(Lookup lookup) {
+            this.lookup = lookup;
+        }
+
+        boolean request(long chunk, int sectionY) {
+            var asked = lookup.request(chunk, sectionY);
+            if (asked) {
+                pending.add(new long[]{ chunk, sectionY });
+            } else {
+                refused = true;
+            }
+            return asked;
+        }
+    }
+
+    /**
+     * The world as the search for a way along tunnels sees it, before the link is traced: a block it doesn't know is
+     * asked for (and it stops), and one which can't be read is rock, as in the trace.
+     */
+    private static final class SearchWorld implements CorridorSearch.World {
+        private final Pass pass;
+        private final Lookup lookup;
+        private final LongOpenHashSet asked = new LongOpenHashSet();
+        private long lastLive = Long.MAX_VALUE;
+        int missing;
+
+        SearchWorld(Pass pass) {
+            this.pass = pass;
+            lookup = pass.lookup;
+        }
+
+        @Override
+        public @Nullable BlockRadioInfo block(int x, int y, int z) {
+            var chunkX = x >> 4;
+            var chunkZ = z >> 4;
+            var sectionY = y >> 4;
+            var key = LevelSections.key(chunkX, sectionY, chunkZ);
+            if (lookup.isLoaded(chunkX, chunkZ)) {
+                if (key != lastLive) {
+                    lastLive = key;
+                    lookup.readLive(ChunkPos.pack(chunkX, chunkZ), sectionY);
+                }
+                return lookup.loadedBlock(x, y, z);
+            }
+
+            pass.allowed.add(key);
+            var chunk = ChunkPos.pack(chunkX, chunkZ);
+            var sections = lookup.sections(chunk);
+            if (sections != null && sections.knows(sectionY)) {
+                var section = sections.get(sectionY);
+                return section == null ? ROCK : section.get(x, y, z);
+            }
+            ask(chunk, sectionY, key);
+            return null;
+        }
+
+        @Override
+        public int groundHeight(int x, int z) {
+            return lookup.groundHeight(x, z);
+        }
+
+        @Override
+        public void unknown(int x, int y, int z, double dx, double dy, double dz) {
+            // And those further along the way the ray was going, which it would meet next.
+            var length = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (length <= 0) return;
+            for (var ahead = 16; ahead <= AHEAD; ahead += 16) {
+                var bx = (int) Math.floor(x + 0.5 + dx / length * ahead);
+                var by = (int) Math.floor(y + 0.5 + dy / length * ahead);
+                var bz = (int) Math.floor(z + 0.5 + dz / length * ahead);
+                var chunkX = bx >> 4;
+                var chunkZ = bz >> 4;
+                if (lookup.isLoaded(chunkX, chunkZ)) continue;
+                var chunk = ChunkPos.pack(chunkX, chunkZ);
+                var sections = lookup.sections(chunk);
+                if (sections != null && sections.knows(by >> 4)) continue;
+                ask(chunk, by >> 4, LevelSections.key(chunkX, by >> 4, chunkZ));
+            }
+        }
+
+        private void ask(long chunk, int sectionY, long key) {
+            if (missing >= CORRIDOR_LOOKAHEAD || !asked.add(key)) return;
+            missing++;
+            pass.request(chunk, sectionY);
+        }
+    }
+
     private static final class Walk implements VoxelRay.Visitor {
+        private final Pass pass;
         private final Lookup lookup;
         private final LongSet allowed;
         private final LongOpenHashSet asked = new LongOpenHashSet();
@@ -168,9 +331,10 @@ final class MissingSections {
         /** Looks for the walls of a tunnel, as the trace will (see {@link TunnelGuide}), so we read their sections too. */
         private final TunnelGuide.Probe probe;
 
-        Walk(Lookup lookup, LongSet allowed, double cap, RadioEnvironment env, double[] ray) {
-            this.lookup = lookup;
-            this.allowed = allowed;
+        Walk(Pass pass, double cap, RadioEnvironment env, double[] ray) {
+            this.pass = pass;
+            lookup = pass.lookup;
+            allowed = pass.allowed;
             this.cap = cap;
             var dx = ray[3] - ray[0];
             var dy = ray[4] - ray[1];
@@ -243,7 +407,7 @@ final class MissingSections {
         private boolean ask(long chunk, int sectionY, long key) {
             if (!asked.add(key)) return true;
             missing++;
-            if (!lookup.request(chunk, sectionY) || missing >= LOOKAHEAD) stop = true;
+            if (!pass.request(chunk, sectionY) || missing >= LOOKAHEAD) stop = true;
             return !stop;
         }
 

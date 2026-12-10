@@ -36,7 +36,8 @@ import java.util.List;
  * </ol>
  * The signal takes whichever of the through and over paths is better. Besides that direct path, it may reflect once off
  * a wall near either end (the image method), which brings some of it round whatever is in the way there: in a town, a
- * neighbour's wall. The powers of the paths add.
+ * neighbour's wall. And from a radio underground, it may follow the tunnels round their bends, or out of a mouth (see
+ * {@link CorridorSearch}). The powers of the paths add.
  * <p>
  * None of the walking or sampling depends on the frequency: only how much each material, obstacle and metre costs
  * does. So a link is {@linkplain #trace traced} once, into a {@link LinkPath} which records how much of each material
@@ -93,6 +94,9 @@ public final class PropagationModel {
 
     /** How far along a wall, each way from where a path meets it, to look for its edge, in blocks. */
     private static final int MAX_WALL_EXTENT = 16;
+
+    /** How many blocks of natural rock or earth over an antenna make it underground (see {@link #isUnderground}). */
+    private static final int OVERBURDEN = 3;
 
     private PropagationModel() {
     }
@@ -302,6 +306,30 @@ public final class PropagationModel {
         double tx, double ty, double tz, double rx, double ry, double rz,
         double linkBudget, RadioEnvironment env, TerrainView terrain, boolean skipSky
     ) {
+        return trace(tx, ty, tz, rx, ry, rz, linkBudget, env, terrain, skipSky, true);
+    }
+
+    /**
+     * Trace a link between two antennas.
+     *
+     * @param tx         The transmitting antenna's X position.
+     * @param ty         The transmitting antenna's Y position.
+     * @param tz         The transmitting antenna's Z position.
+     * @param rx         The receiving antenna's X position.
+     * @param ry         The receiving antenna's Y position.
+     * @param rz         The receiving antenna's Z position.
+     * @param linkBudget The largest link budget the path is needed for, in dB.
+     * @param env        The model parameters.
+     * @param terrain    The terrain to propagate through.
+     * @param skipSky    Whether to skip open sky.
+     * @param corridors  Whether to look for a way along tunnels (see {@link CorridorSearch}). The way on from a tunnel's
+     *                   mouth is traced without, so a way only leads out of one tunnel.
+     * @return The traced link.
+     */
+    private static LinkPath trace(
+        double tx, double ty, double tz, double rx, double ry, double rz,
+        double linkBudget, RadioEnvironment env, TerrainView terrain, boolean skipSky, boolean corridors
+    ) {
         var horizontalBlocks = Math.hypot(rx - tx, rz - tz);
         var dy = ry - ty;
         var rayBlocks = Math.sqrt(horizontalBlocks * horizontalBlocks + dy * dy);
@@ -309,7 +337,7 @@ public final class PropagationModel {
         var horizontal = horizontalBlocks * env.metresPerBlock();
         var distance = Math.hypot(horizontal, dy * env.metresPerBlockVertical());
         if (rayBlocks < 1e-6) {
-            return new LinkPath(1, false, 0, 0, linkBudget, false, new double[RadioMaterial.COUNT], null, null, null, List.of(), null);
+            return new LinkPath(1, false, 0, 0, linkBudget, false, new double[RadioMaterial.COUNT], null, null, null, List.of(), null, null);
         }
 
         // Sample the terrain profile.
@@ -342,10 +370,12 @@ public final class PropagationModel {
 
         // From a radio below the ground, the link may run along a tunnel, which carries it as free space does (see
         // TunnelGuide), so it mustn't be cut short for what it would lose over open ground: if enough of the ray is below
-        // the ground for that (a little less than the tunnel needs, to be sure). A long link from a radio indoors, out
-        // of reach over the ground, still isn't walked.
+        // the ground for that (a little less than the tunnel needs, to be sure), or the radio is underground, when a way
+        // along tunnels may be found (which is never shorter than the straight line). A long link from a radio indoors,
+        // out of reach over the ground, still isn't walked.
         var tunnel = isEnclosed(terrain, tx, ty, tz) || isEnclosed(terrain, rx, ry, rz);
-        if (tunnel && belowGround(ground, ty, dy) >= TunnelGuide.GUIDED_FRACTION - 0.1) {
+        var corridorStart = corridors ? corridorStart(terrain, tx, ty, tz, rx, ry, rz) : -1;
+        if (tunnel && (corridorStart >= 0 || belowGround(ground, ty, dy) >= TunnelGuide.GUIDED_FRACTION - 0.1)) {
             base = Math.min(base, RadioMath.freeSpaceLoss(distance, RadioMaterial.MIN_FREQUENCY));
         }
 
@@ -353,7 +383,7 @@ public final class PropagationModel {
         if (headroom <= 0) {
             return new LinkPath(
                 distance, groundReflection, height1, height2, linkBudget, false, new double[RadioMaterial.COUNT], null, null, null,
-                List.of(), null
+                List.of(), null, null
             );
         }
 
@@ -447,10 +477,102 @@ public final class PropagationModel {
             if (!found.isEmpty()) reflections = found;
         }
 
+        // From a radio underground whose straight way is blocked, a way along tunnels: round their bends, or out of a
+        // mouth and on over the open ground.
+        Corridor corridor = null;
+        if (corridorStart >= 0) {
+            var a = corridorStart == 0 ? new double[]{ tx, ty, tz } : new double[]{ rx, ry, rz };
+            var b = corridorStart == 0 ? new double[]{ rx, ry, rz } : new double[]{ tx, ty, tz };
+            corridor = CorridorSearch.find(new TerrainWorld(terrain), a, b, env).corridor();
+            var mouth = corridor == null ? null : corridor.mouth();
+            if (corridor != null && mouth != null) {
+                var outside = trace(mouth[0], mouth[1], mouth[2], b[0], b[1], b[2], linkBudget, env, terrain, skipSky, false);
+                var towards = new double[]{
+                    (b[0] - mouth[0]) * env.metresPerBlock(), (b[1] - mouth[1]) * env.metresPerBlockVertical(), (b[2] - mouth[2]) * env.metresPerBlock(),
+                };
+                corridor = corridor.leaving(outside, Math.sqrt(towards[0] * towards[0] + towards[1] * towards[1] + towards[2] * towards[2]), towards);
+            }
+        }
+
         return new LinkPath(
             distance, groundReflection, height1, height2, linkBudget, true, through,
-            txEscape == null ? null : txEscape.metres, rxEscape == null ? null : rxEscape.metres, diffraction, reflections, guide
+            txEscape == null ? null : txEscape.metres, rxEscape == null ? null : rxEscape.metres, diffraction, reflections, guide,
+            corridor
         );
+    }
+
+    /**
+     * The world as a {@link CorridorSearch} sees it, in a trace: a block below the ground it doesn't know is rock, as
+     * the trace guesses it to be, and as the search before the trace found it to be (see {@link MissingSections}).
+     *
+     * @param terrain The terrain.
+     */
+    private record TerrainWorld(TerrainView terrain) implements CorridorSearch.World {
+        @Override
+        public BlockRadioInfo block(int x, int y, int z) {
+            var block = terrain.block(x, y, z);
+            return block == null ? TERRAIN_BLOCK : block;
+        }
+
+        @Override
+        public int groundHeight(int x, int z) {
+            return terrain.groundHeight(x, z);
+        }
+    }
+
+    /**
+     * Whether an antenna is underground: below the ground (see {@link #isEnclosed}), with natural rock or earth over it,
+     * at least {@link #OVERBURDEN} of the first 8 blocks above the space it's in. Under a roof, or in a basement, it's
+     * built blocks and air above; in a tunnel, the hill it runs through.
+     *
+     * @param terrain The terrain.
+     * @param x       The antenna's X position.
+     * @param y       The antenna's Y position.
+     * @param z       The antenna's Z position.
+     * @return Whether it is.
+     */
+    static boolean isUnderground(TerrainView terrain, double x, double y, double z) {
+        if (!isEnclosed(terrain, x, y, z)) return false;
+        var column = (int) Math.floor(x);
+        var row = (int) Math.floor(z);
+        var ceiling = (int) Math.floor(y) + 1;
+        // Up through the space the antenna is in, to its ceiling.
+        for (var i = 0; i < 16; i++, ceiling++) {
+            var info = terrain.block(column, ceiling, row);
+            if (info == null) return false;
+            if (!TunnelGuide.Probe.isOpen(info)) break;
+        }
+        var natural = 0;
+        for (var i = 0; i < 8; i++) {
+            var info = terrain.block(column, ceiling + i, row);
+            if (info == null) break;
+            if (info.fill() >= 0.5f && !info.built() && info.material().reflects()) natural++;
+        }
+        return natural >= OVERBURDEN;
+    }
+
+    /**
+     * Which end of a link to look for a way along tunnels from (see {@link CorridorSearch}): the one underground, or if
+     * both are, the one first in X, then Y, then Z, so it's the same whichever way round the link is traced.
+     *
+     * @param terrain The terrain.
+     * @param tx      The first antenna's X position.
+     * @param ty      The first antenna's Y position.
+     * @param tz      The first antenna's Z position.
+     * @param rx      The second antenna's X position.
+     * @param ry      The second antenna's Y position.
+     * @param rz      The second antenna's Z position.
+     * @return 0 for the first, 1 for the second, or -1 if neither is underground.
+     */
+    static int corridorStart(TerrainView terrain, double tx, double ty, double tz, double rx, double ry, double rz) {
+        var first = isUnderground(terrain, tx, ty, tz);
+        var second = isUnderground(terrain, rx, ry, rz);
+        if (first && second) {
+            if (tx != rx) return tx < rx ? 0 : 1;
+            if (ty != ry) return ty < ry ? 0 : 1;
+            return tz <= rz ? 0 : 1;
+        }
+        return first ? 0 : second ? 1 : -1;
     }
 
     /**

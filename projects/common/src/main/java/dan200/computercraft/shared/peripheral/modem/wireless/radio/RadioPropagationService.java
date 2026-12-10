@@ -23,6 +23,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -352,6 +353,9 @@ public final class RadioPropagationService {
         /** The sections it waits for, if one of its radios is below the ground, once its heights are known. */
         @Nullable MissingSections sections;
         boolean sectionsChecked;
+        /** The heights between a tunnel's mouth a way along tunnels comes out of and the other end, which it waits for. */
+        @Nullable MissingChunks mouthChunks;
+        double @Nullable [] mouthLink;
         /** The largest budget of anything waiting for the link: how far to trace it. */
         double budget;
 
@@ -841,6 +845,22 @@ public final class RadioPropagationService {
                 complete = needed.update(terrain, evaluation.budget, env);
                 levelSections.flush();
                 terrain.useSections(needed.allowed());
+
+                // A way out of a tunnel's mouth goes on over the open ground, so needs the heights from there.
+                var mouth = needed.mouthLink();
+                if (complete && mouth != null) {
+                    var mouthChunks = evaluation.mouthChunks;
+                    if (mouthChunks == null || !Arrays.equals(mouth, evaluation.mouthLink)) {
+                        evaluation.mouthLink = mouth;
+                        evaluation.mouthChunks = mouthChunks = MissingChunks.between(
+                            new Vec3(mouth[0], mouth[1], mouth[2]), new Vec3(mouth[3], mouth[4], mouth[5]), env
+                        );
+                    }
+                    complete = mouthChunks.update(
+                        chunk -> terrain.isKnown(ChunkPos.getX(chunk), ChunkPos.getZ(chunk)),
+                        chunk -> heights.request(chunk, sources, generatorThreads.forChunk(ChunkPos.getX(chunk), ChunkPos.getZ(chunk)))
+                    );
+                }
             }
         }
 

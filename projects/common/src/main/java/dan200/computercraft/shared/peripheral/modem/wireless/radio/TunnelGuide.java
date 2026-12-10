@@ -206,6 +206,16 @@ final class TunnelGuide {
 
         private @Nullable RadioMaterial wall;
 
+        /**
+         * How far across the tunnel was where the probe last {@linkplain #measure measured} it.
+         *
+         * @param index 0 across the ray (X or Z; or for a shaft, X), 1 up and down (or for a shaft, Z).
+         * @return How far across, in blocks.
+         */
+        int across(int index) {
+            return across[index];
+        }
+
         // How many open blocks there are from a block (not counting it) to a wall, one way along an axis, or -1 if there's
         // no wall in reach, or we don't know.
         private int reach(int x, int y, int z, int axis, int step) {
