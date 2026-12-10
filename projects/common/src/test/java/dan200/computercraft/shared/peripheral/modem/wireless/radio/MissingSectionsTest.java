@@ -37,6 +37,10 @@ class MissingSectionsTest {
         int valley = GROUND;
         /** Whether the tunnel turns north at X 300, rather than going straight on. */
         boolean bend;
+        /** Chunks whose heights aren't known until asked for, and those which have been. */
+        java.util.function.LongPredicate hidden = chunk -> false;
+        final LongOpenHashSet heightsAsked = new LongOpenHashSet();
+        final LongOpenHashSet heightsKnown = new LongOpenHashSet();
 
         boolean isTunnel(int x, int y, int z) {
             if (y < TUNNEL || y >= TUNNEL + 3) return false;
@@ -61,7 +65,20 @@ class MissingSectionsTest {
 
         @Override
         public int groundHeight(int x, int z) {
+            var chunk = ChunkPos.pack(x >> 4, z >> 4);
+            if (hidden.test(chunk) && !heightsKnown.contains(chunk)) return TerrainView.UNKNOWN;
             return x >= 600 ? valley : GROUND;
+        }
+
+        @Override
+        public boolean requestHeights(long chunk) {
+            heightsAsked.add(chunk);
+            return true;
+        }
+
+        @Override
+        public boolean heightsKnown(long chunk) {
+            return !hidden.test(chunk) || heightsKnown.contains(chunk);
         }
 
         @Override
@@ -100,6 +117,7 @@ class MissingSectionsTest {
             for (var i = 0; i < 1000; i++) {
                 var complete = missing.update(this, CAP, ENV);
                 sections.flush();
+                heightsKnown.addAll(heightsAsked);
                 if (complete) return true;
             }
             return false;
@@ -256,6 +274,22 @@ class MissingSectionsTest {
         var path = PropagationModel.trace(0.5, TUNNEL + 1.5, 0.5, 300.5, TUNNEL + 1.5, 290.5, 200, ENV, terrain);
         assertNotNull(path.corridor());
         assertTrue(path.evaluate(1800).corridor() < 200, "Round the bend: " + path.evaluate(1800));
+    }
+
+    @Test
+    void waitsForHeightsOffTheStraightLine() {
+        // The search round the bend goes north along X 300, where no chunk's heights are known: it asks for them.
+        var world = new World();
+        world.bend = true;
+        world.hidden = chunk -> ChunkPos.getX(chunk) == 300 >> 4 && ChunkPos.getZ(chunk) >= 2;
+        var missing = MissingSections.of(new Heights(world), new double[]{ 0.5, TUNNEL + 1.5, 0.5 }, new double[]{ 300.5, TUNNEL + 1.5, 120.5 });
+        assertNotNull(missing);
+        assertFalse(missing.update(world, CAP, ENV), "Waits for them");
+        assertTrue(world.settle(missing));
+        assertFalse(world.heightsAsked.isEmpty(), "Asked for heights");
+
+        var path = PropagationModel.trace(0.5, TUNNEL + 1.5, 0.5, 300.5, TUNNEL + 1.5, 120.5, 200, ENV, new Known(world, missing));
+        assertNotNull(path.corridor());
     }
 
     @Test

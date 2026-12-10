@@ -219,9 +219,10 @@ but are too short to pass their breakpoints) didn't change beyond the noise (49-
 A tunnel which bends puts rock in the straight path. So from a radio **underground**, whose straight way to the other
 end is blocked, the trace looks for a way along the tunnels (`CorridorSearch`, which finds a `Corridor`): round their
 bends to the other end, or out of a tunnel's mouth and on over the open ground. Underground means below the ground of
-its column with natural rock or earth over it: at least 3 of the first 8 blocks above the space it's in, not built
-blocks. So a radio in a tunnel or a mine counts, and one indoors (roofs and floors are built) or in a basement doesn't:
-indoor links are as they were. If both ends are underground, the search starts from the one first in X, then Y, then Z,
+its column with natural rock or earth over it: at least 3 of the first 8 blocks above the space it's in (up to 16 blocks
+up), not built blocks. So a radio in a tunnel or a mine counts, and one indoors (roofs and floors are built) or in a
+basement doesn't: indoor links are as they were. A base dug into a hillside counts, so its links may change; a radio
+with more than 16 open blocks above it (a tall cave or hall) doesn't. If both ends are underground, the search starts from the one first in X, then Y, then Z,
 so a link is the same either way round. It only starts from a tunnel or a room (walls within 8 blocks each side along
 one way, and a floor and a ceiling), not from an open cave, where every ray runs a long way and there's no tunnel to
 follow.
@@ -247,13 +248,16 @@ things, their powers added:
   blocks only turn a signal sharply by facing it at an angle, which they never do, so a turn sharper than 30° costs a
   decibel more for each degree beyond, which leaves sharp corners to:
 - **Diffraction round the inner corner**, as over a knife edge bent through the turn: `ν = θ √(2 d₁ d₂ / (λ (d₁ + d₂)))`,
-  with the legs either side. A right angle with 30m legs costs 33dB at 450MHz, 36 at 900MHz and 41 at 2.4GHz, and more
-  the further round the corner the other end is.
+  with the legs either side. More the further round the corner the other end is, and less the nearer the corner the
+  transmitter is.
 
-These turn losses are modelled, not fitted to measurements. They're the right size: the US Bureau of Mines' assessment
-of leaky feeder systems found one bend cost 35dB at 415MHz, and NIOSH's measurements round right-angled turns in mines
-found every frequency they tried fell to their equipment's noise floor within 30-60m of the turn. And gentle bends cost
-little, as in measured curved tunnels.
+These turn losses are modelled, not fitted to measurements. For a corner, they come out within what's been measured:
+NIOSH measured right-angled corners in a concrete tunnel 1.8m wide and two coal mines (Jacksha and Zhou, 2016, table
+1), with the transmitter 70-90m before the corner and the receiver 5-14m round it, and found 27-47dB for an upright
+antenna, from 455MHz to 5.8GHz, with no steady trend with frequency. For 80m and 10m, the model gives 31dB at 455MHz,
+34 at 915MHz and 38 at 2.45GHz. With the transmitter near the corner, they found little or no corner loss in the larger
+tunnels, and the model's falls too. But the measured spread is wide, the model's mild rise with frequency isn't in the
+data, and gentle bends weren't measured at all: that they cost little here is the model's.
 
 A way out of a mouth goes on from there as any other link does: the mouth-to-other-end path is traced as usual (but
 without looking for another way along tunnels, so two separate tunnel systems aren't joined up through the open air),
@@ -267,11 +271,15 @@ other end too, as it does for its own.
 The way's power adds to the direct path's and the reflections'. Where the straight way is clear (to the other end, or
 out into the open), there's no search: the direct path is that way.
 
-Measured offline on a server-like mix of links (warm, best of five rounds of 300): a link round a right-angled corner of
-3×3 tunnel, 300 blocks each way, takes about 0.2ms to trace; along 1km of the winding tunnel above, about 0.5ms (each
-was about 40µs before, finding no way). A straight 1km tunnel went from 87µs to 97µs (checking that its way is clear).
-Links outdoors (74-79µs) and indoors through a town (47-61µs) didn't change beyond the noise, and a radio in an open
-cave with no way out (28µs) doesn't search at all.
+Measured offline on a server-like mix of links (warm, best of five rounds of 300, on terrain held in arrays): a link
+round a right-angled corner of 3×3 tunnel, 300 blocks each way, takes about 0.2ms to trace; along 1km of the winding
+tunnel above, about 0.5ms (each was about 40µs before, finding no way). A straight 1km tunnel went from 87µs to 97µs
+(checking that its way is clear). Links outdoors (74-79µs) and indoors through a town (47-61µs) didn't change beyond
+the noise, and a radio in an open cave with no way out (28µs) doesn't search at all. On a server it costs more than
+that: the search runs twice for each link (before it's traced, and in the trace), through the level's own view of the
+world, whose one-chunk cache a fan of rays crossing chunk borders defeats; and a link being traced isn't interrupted,
+so one search (at most 40,000 blocks read) can take a good part of a tick's 2ms budget by itself. Not yet profiled on
+a server.
 
 ### Antenna position
 

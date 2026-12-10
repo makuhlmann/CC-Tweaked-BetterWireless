@@ -828,6 +828,8 @@ public final class RadioPropagationService {
         if (missing == null) evaluation.missing = missing = MissingChunks.between(evaluation.from, evaluation.to, env);
 
         var sources = heightSources();
+        // The search for a way along tunnels may wander off the straight line, where heights aren't known yet.
+        terrain.requestHeightsWith(chunk -> heights.request(chunk, sources, generatorThreads.forChunk(ChunkPos.getX(chunk), ChunkPos.getZ(chunk))));
         var complete = missing.update(
             chunk -> terrain.isKnown(ChunkPos.getX(chunk), ChunkPos.getZ(chunk)),
             chunk -> heights.request(chunk, sources, generatorThreads.forChunk(ChunkPos.getX(chunk), ChunkPos.getZ(chunk)))

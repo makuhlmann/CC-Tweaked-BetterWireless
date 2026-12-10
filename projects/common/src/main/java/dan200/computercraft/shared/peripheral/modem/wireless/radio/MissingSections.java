@@ -101,6 +101,26 @@ final class MissingSections {
          */
         default void readLive(long chunk, int sectionY) {
         }
+
+        /**
+         * Ask for a chunk's heights.
+         *
+         * @param chunk The chunk.
+         * @return Whether they will be: {@code false} if we should ask again later.
+         */
+        default boolean requestHeights(long chunk) {
+            return false;
+        }
+
+        /**
+         * Whether a chunk's heights are known (or known not to be).
+         *
+         * @param chunk The chunk.
+         * @return Whether they are.
+         */
+        default boolean heightsKnown(long chunk) {
+            return true;
+        }
     }
 
     /** How many sections the search for a way along tunnels may ask for at once. */
@@ -115,7 +135,10 @@ final class MissingSections {
     private final double @Nullable [] corridor;
     private LongSet allowed = LongSets.EMPTY_SET;
 
-    /** The sections the last walk asked for, as {@code chunk, sectionY}, and whether it was refused any. */
+    /**
+     * The sections the last walk asked for, as {@code chunk, sectionY}, and the chunks whose heights it asked for, as
+     * {@code chunk, Integer.MIN_VALUE}; and whether it was refused any.
+     */
     private List<long[]> pending = List.of();
     private boolean refused;
     private double @Nullable [] mouthLink;
@@ -209,6 +232,10 @@ final class MissingSections {
 
     private boolean anyArrived(Lookup lookup) {
         for (var section : pending) {
+            if (section[1] == Integer.MIN_VALUE) {
+                if (lookup.heightsKnown(section[0])) return true;
+                continue;
+            }
             var known = lookup.sections(section[0]);
             if (known != null && known.knows((int) section[1])) return true;
         }
@@ -235,6 +262,16 @@ final class MissingSections {
             }
             return asked;
         }
+
+        boolean requestHeights(long chunk) {
+            var asked = lookup.requestHeights(chunk);
+            if (asked) {
+                pending.add(new long[]{ chunk, Integer.MIN_VALUE });
+            } else {
+                refused = true;
+            }
+            return asked;
+        }
     }
 
     /**
@@ -245,6 +282,7 @@ final class MissingSections {
         private final Pass pass;
         private final Lookup lookup;
         private final LongOpenHashSet asked = new LongOpenHashSet();
+        private final LongOpenHashSet askedHeights = new LongOpenHashSet();
         private long lastLive = Long.MAX_VALUE;
         int missing;
 
@@ -300,6 +338,14 @@ final class MissingSections {
                 if (sections != null && sections.knows(by >> 4)) continue;
                 ask(chunk, by >> 4, LevelSections.key(chunkX, by >> 4, chunkZ));
             }
+        }
+
+        @Override
+        public void unknownHeights(int x, int z) {
+            var chunk = ChunkPos.pack(x >> 4, z >> 4);
+            if (missing >= CORRIDOR_LOOKAHEAD || !askedHeights.add(chunk)) return;
+            missing++;
+            pass.requestHeights(chunk);
         }
 
         private void ask(long chunk, int sectionY, long key) {

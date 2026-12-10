@@ -129,6 +129,21 @@ class CorridorSearchTest {
     }
 
     @Test
+    void aSkylightIsntAMouth() {
+        // A shaft a block across from the tunnel's ceiling up to the surface, in its first leg: open to the sky, but the
+        // tunnel goes on past it.
+        var tunnel = tunnel(0, 0.5, 100, 0.5, 100, 100);
+        var world = new World((x, z) -> x == 50 && z == 0 ? FLOOR : GROUND, (x, y, z) -> tunnel.test(x, y, z) || (x == 50 && z == 0 && y >= FLOOR));
+        var corridor = find(world, at(0.5, 0.5), at(100.5, 99.5), CorridorSearch.Outcome.TARGET);
+        assertEquals(90, totalTurn(corridor), 15, describe(corridor));
+
+        // Nor in a straight tunnel, whose straight way stays clear.
+        var straight = tunnel(0, 0.5, 300, 0.5);
+        var lit = new World((x, z) -> x == 50 && z == 0 ? FLOOR : GROUND, (x, y, z) -> straight.test(x, y, z) || (x == 50 && z == 0 && y >= FLOOR));
+        assertEquals(CorridorSearch.Outcome.NONE, CorridorSearch.find(lit, at(0.5, 0.5), at(280.5, 0.5), ENV).outcome());
+    }
+
+    @Test
     void roundAGentleCurve() {
         // A quarter circle of radius 200, from 2° to 88°.
         var radius = 200;

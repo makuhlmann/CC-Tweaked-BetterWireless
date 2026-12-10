@@ -62,6 +62,12 @@ final class CorridorSearch {
     /** Where the search places a turn, back from the wall the ray met, in blocks. */
     private static final double SETBACK = 0.5;
 
+    /**
+     * How far a ray must go out in the open (above the ground) for that to be a tunnel's mouth, in blocks. A skylight or a
+     * shaft up to the surface is a block or two across, and the tunnel goes on past it.
+     */
+    private static final double MOUTH_RUN = 3;
+
     private static final double[][] FAN = fan();
 
     /**
@@ -93,6 +99,16 @@ final class CorridorSearch {
          * @param dz Along Z.
          */
         default void unknown(int x, int y, int z, double dx, double dy, double dz) {
+        }
+
+        /**
+         * The search needed the ground height of a column, which isn't known ({@link #groundHeight} said
+         * {@link TerrainView#UNKNOWN}). Before the link is traced, this asks for it.
+         *
+         * @param x The column's X position.
+         * @param z The column's Z position.
+         */
+        default void unknownHeights(int x, int z) {
         }
     }
 
@@ -336,9 +352,12 @@ final class CorridorSearch {
                 // As the direct path is, where it runs along a tunnel (see PropagationModel#measureTunnel).
                 if (TunnelGuide.Probe.isOpen(info) && probe.isSampled(x, y, z)) {
                     var ground = world.groundHeight(x, z);
-                    if (ground != TerrainView.UNKNOWN && y < ground && probe.measure(x, y, z)) {
-                        probe.record(guide, (outside - inside) * scale * TunnelGuide.SPACING);
+                    if (ground == TerrainView.UNKNOWN) {
+                        incomplete = true;
+                        world.unknownHeights(x, z);
+                        return false;
                     }
+                    if (y < ground && probe.measure(x, y, z)) probe.record(guide, (outside - inside) * scale * TunnelGuide.SPACING);
                 }
                 return true;
             });
@@ -397,6 +416,8 @@ final class CorridorSearch {
         var dy = b[1] - a[1];
         var dz = b[2] - a[2];
         var end = Math.max(limit, 0);
+        // Where the ray came out into the open, if it's still there.
+        var open = new double[]{ -1 };
         VoxelRay.traverse(a[0], a[1], a[2], b[0], b[1], b[2], length, (x, y, z, enter, exit) -> {
             if (enter >= end) {
                 result[0] = END;
@@ -410,11 +431,24 @@ final class CorridorSearch {
             if (enter < ignoreBefore) return true;
 
             var ground = world.groundHeight(x, z);
-            if (ground != TerrainView.UNKNOWN && y >= ground) {
-                result[0] = MOUTH;
+            if (ground == TerrainView.UNKNOWN) {
+                result[0] = UNKNOWN;
                 where[0] = enter;
+                incomplete = true;
+                world.unknownHeights(x, z);
                 return false;
             }
+            if (y >= ground) {
+                // Out in the open: a tunnel's mouth, if it stays so (not a skylight, which the tunnel goes on past).
+                if (open[0] < 0) open[0] = enter;
+                if (exit - open[0] >= MOUTH_RUN) {
+                    result[0] = MOUTH;
+                    where[0] = open[0];
+                    return false;
+                }
+                return true;
+            }
+            open[0] = -1;
             var info = world.block(x, y, z);
             if (info == null) {
                 result[0] = UNKNOWN;

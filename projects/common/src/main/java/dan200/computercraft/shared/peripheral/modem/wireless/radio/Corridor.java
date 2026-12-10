@@ -24,14 +24,14 @@ import org.jspecify.annotations.Nullable;
  *     </li>
  *     <li>
  *         Diffracting round the inner corner, as over a knife edge bent through the turn: {@code ν = θ √(2 d₁ d₂ /
- *         (λ (d₁ + d₂)))}, with the legs either side. A right-angled corner costs 33-41dB from 450MHz to 2.4GHz with
- *         legs of 30m, more at higher frequencies and further round it. Measured corners in mine tunnels cost as much or
- *         more (35dB at 415MHz for a bend, in the US Bureau of Mines' assessment of leaky feeders; in NIOSH's
- *         measurements, every frequency fell to the noise floor within 30-60m of a right-angled turn).
+ *         (λ (d₁ + d₂)))}, with the legs either side. A right-angled corner with a transmitter 80m before it and a
+ *         receiver 10m round it costs 31dB at 455MHz, 34dB at 915MHz and 38dB at 2.45GHz: within what NIOSH measured
+ *         for that (Jacksha and Zhou, 2016: 27-47dB for an upright antenna, from 455MHz to 5.8GHz in three tunnels and
+ *         mines, with no steady trend with frequency). Nearer the corner, it costs less, as they found too.
  *     </li>
  * </ul>
- * These turn losses are modelled, not fitted to measurements: they're of the right size for corners, and small for
- * gentle bends, as measured tunnels are.
+ * These turn losses are modelled, not fitted to measurements: corners come out within the measured range, but its
+ * spread is wide, and its trend with frequency (if any) isn't what the model's is. Gentle bends weren't measured.
  * <p>
  * A way out of a tunnel's mouth goes on over the open ground as any other link does, from the mouth: that part's loss
  * is its own path's ({@link #outside}), as if the signal started at the mouth, plus the spreading it did along the

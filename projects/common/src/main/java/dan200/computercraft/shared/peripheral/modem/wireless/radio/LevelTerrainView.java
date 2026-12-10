@@ -12,6 +12,8 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.levelgen.Heightmap;
 import org.jspecify.annotations.Nullable;
 
+import java.util.function.LongPredicate;
+
 /**
  * A {@link TerrainView} of a real level. Loaded chunks are read directly, and everything else comes from the
  * {@link LevelHeights} cache, and for a link from below the ground, the {@link LevelSections} cache.
@@ -34,6 +36,7 @@ final class LevelTerrainView implements TerrainView, MissingSections.Lookup {
     private boolean sectionsLooked;
     private LevelSections.@Nullable ChunkSections lastSections;
     private boolean missedSection;
+    private LongPredicate heightRequester = chunk -> false;
 
     LevelTerrainView(ServerLevel level, LevelHeights heights, @Nullable LevelSections sections) {
         this.level = level;
@@ -106,6 +109,25 @@ final class LevelTerrainView implements TerrainView, MissingSections.Lookup {
     @Override
     public void readLive(long chunk, int sectionY) {
         if (sections != null) sections.readLive(chunk, sectionY);
+    }
+
+    /**
+     * Say how to ask for chunks' heights, for {@link #requestHeights}.
+     *
+     * @param requester Asks for a chunk's heights, and says whether it will be fetched.
+     */
+    void requestHeightsWith(LongPredicate requester) {
+        heightRequester = requester;
+    }
+
+    @Override
+    public boolean requestHeights(long chunk) {
+        return heightRequester.test(chunk);
+    }
+
+    @Override
+    public boolean heightsKnown(long chunk) {
+        return isKnown(ChunkPos.getX(chunk), ChunkPos.getZ(chunk));
     }
 
     /**

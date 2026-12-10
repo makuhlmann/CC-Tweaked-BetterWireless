@@ -516,7 +516,10 @@ public final class PropagationModel {
 
         @Override
         public int groundHeight(int x, int z) {
-            return terrain.groundHeight(x, z);
+            // Unknown heights are below the ground, as the trace takes them to be (but the search before the trace
+            // waited for those it met).
+            var ground = terrain.groundHeight(x, z);
+            return ground == TerrainView.UNKNOWN ? Integer.MAX_VALUE : ground;
         }
     }
 
