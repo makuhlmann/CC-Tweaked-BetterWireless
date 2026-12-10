@@ -837,7 +837,10 @@ public class PropagationModelTest {
                 assertFalse(Double.isNaN(value), "NaN in " + what);
             }
             assertTrue(there.baseLoss() >= 0 && there.through() >= 0 && there.diffraction() >= 0, "Negative loss in " + what);
-            assertTrue(there.loss() >= there.baseLoss() - 1e-9, "Less loss than distance alone in " + what);
+            // The direct path loses at least as much as distance alone; reflections and a way along tunnels add their
+            // power to it, which can only bring the total below the best of the three by 10log(3).
+            var best = Math.min(there.baseLoss(), Math.min(there.reflected(), there.corridor()));
+            assertTrue(there.loss() >= best - 10 * Math.log10(3) - 1e-9, "Less loss than distance alone in " + what);
             assertTrue(there.baseLoss() >= lastBase - 1e-9, "Distance costs less at a higher frequency in " + what);
             lastBase = there.baseLoss();
             // The cache answers either way round from one path, so both should agree, at least on whether it's heard.
