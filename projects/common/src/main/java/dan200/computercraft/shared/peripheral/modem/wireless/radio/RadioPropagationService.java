@@ -219,17 +219,21 @@ public final class RadioPropagationService {
 
     /**
      * A packet for one receiver.
+     * <p>
+     * The distance the receiver's {@code modem_message} gives is measured when the packet is delivered, not when it
+     * was sent: a packet may wait a second or two for its link to be traced, and a receiver on the move (which works
+     * out where it is from that distance, and when it heard it) is somewhere else by then.
      *
      * @param packet     The packet.
      * @param receiver   The receiver.
-     * @param distance   How far the packet travels, for the receiver's {@code modem_message}.
+     * @param origin     Where the packet was sent from.
      * @param thundering Whether it's thundering, which makes signals weaker.
      * @param frequency  The frequency it was sent at, in MHz.
      * @param power      The power it was sent with, in dBm.
      * @param batch      The other deliveries of the same transmission, if it was queued (see {@link Batch}).
      */
     private record Delivery(
-        Packet packet, PacketReceiver receiver, double distance, boolean thundering, double frequency, double power,
+        Packet packet, PacketReceiver receiver, Vec3 origin, boolean thundering, double frequency, double power,
         @Nullable Batch batch
     ) implements Waiting {
         @Override
@@ -452,9 +456,7 @@ public final class RadioPropagationService {
         for (var i = 0; i < receivers.size(); i++) {
             var receiver = receivers.get(i);
             var position = receiver.getPosition();
-            var delivery = new Delivery(
-                packet, receiver, origin.distanceTo(position), level.isThundering(), frequency, power, null
-            );
+            var delivery = new Delivery(packet, receiver, origin, level.isThundering(), frequency, power, null);
             if (receiver.getLevel() == level) {
                 var to = RadioAntenna.of(receiver, position);
                 var key = LinkKey.of(level, antenna, to);
@@ -612,8 +614,8 @@ public final class RadioPropagationService {
                 var position = receiver.getPosition();
                 var to = RadioAntenna.of(receiver, position);
                 var delivery = new Delivery(
-                    transmission.packet(), receiver, transmission.origin().distanceTo(position), thundering,
-                    transmission.frequency(), transmission.power(), batch
+                    transmission.packet(), receiver, transmission.origin(), thundering, transmission.frequency(),
+                    transmission.power(), batch
                 );
                 batch.add();
                 request(level, from, to, delivery, false);
@@ -918,7 +920,8 @@ public final class RadioPropagationService {
         if (signal < threshold) return;
 
         try {
-            delivery.receiver().receiveSameDimension(delivery.packet(), delivery.distance(), Math.round(signal * 10) / 10.0);
+            var distance = delivery.origin().distanceTo(delivery.receiver().getPosition());
+            delivery.receiver().receiveSameDimension(delivery.packet(), distance, Math.round(signal * 10) / 10.0);
         } catch (RuntimeException e) {
             logError("Packet receiver " + delivery.receiver() + " failed to receive a packet", e);
         }

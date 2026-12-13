@@ -284,7 +284,9 @@ a server.
 ### Antenna position
 
 A modem's `getPosition()` is the corner of the block it is attached to (or of its turtle). The distance passed to
-`modem_message`, and so GPS, is measured from there, and stays that way. The model instead uses where the antenna
+`modem_message`, and so GPS, is measured from there, and stays that way. It's measured when the packet is delivered:
+a packet over a new link may wait a second or two for the terrain, and a receiver on the move, which works out where
+it is from the distance and when it heard it, has gone on by then. The model instead uses where the antenna
 actually is, through `RadioAntenna`: the middle of the modem block itself, the middle of a turtle, or a pocket
 computer holder's eyes (the middle of a lectern). The first block along the ray from each antenna, which it is
 mounted on, is ignored.
