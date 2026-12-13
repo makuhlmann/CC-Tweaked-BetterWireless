@@ -198,12 +198,12 @@ describe("GPS under one satellite", function()
             expect((locate(satellite(flat, slant), standing(here), {}))):same { n = 1 }
         end)
 
-        it("never says a computer on the move is nearer than it may be", function()
+        it("can't tell which side of them a computer on the move is either", function()
             math.randomseed(8)
-            -- It used to be put at the hosts' height, 530 blocks up, exactly. Which side of them it's on it can't
-            -- say, and it may be on the other: it says it may be about that far off.
-            check(satellite(flat, slant), function() return steadily(4.3) end, {}, nil, 1.5)
-            check(satellite(flat, low), function() return steadily(30) end, {}, nil, 1.5)
+            -- It used to be put at the hosts' height, 530 blocks up, exactly.
+            expect((check(satellite(flat, slant), function() return steadily(4.3) end, {}))):eq(8)
+            expect((check(satellite(flat, low), function() return steadily(30) end, {}))):eq(8)
+            expect((check(satellite(flat, slant), function() return weaving(4.3) end, { jitter = TICK }))):eq(8)
         end)
 
         it("is told the side by a cell", function()

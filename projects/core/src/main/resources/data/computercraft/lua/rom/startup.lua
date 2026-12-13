@@ -59,7 +59,10 @@ shell.setCompletionFunction("rom/programs/delete.lua", completion.build({ comple
 shell.setCompletionFunction("rom/programs/drive.lua", completion.build(completion.dir))
 shell.setCompletionFunction("rom/programs/edit.lua", completion.build(completion.file))
 shell.setCompletionFunction("rom/programs/eject.lua", completion.build(completion.peripheral))
-shell.setCompletionFunction("rom/programs/gps.lua", completion.build({ completion.choice, { "host", "host ", "locate" } }))
+local function completeGpsLocate(shell, text, previous)
+    if previous[2] == "locate" then return completion.choice(shell, text, previous, { "cells" }) end
+end
+shell.setCompletionFunction("rom/programs/gps.lua", completion.build({ completion.choice, { "host", "host ", "locate", "locate " } }, completeGpsLocate))
 shell.setCompletionFunction("rom/programs/help.lua", completion.build(completion.help))
 shell.setCompletionFunction("rom/programs/id.lua", completion.build(completion.peripheral))
 shell.setCompletionFunction("rom/programs/label.lua", completion.build(

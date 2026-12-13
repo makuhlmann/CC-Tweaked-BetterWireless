@@ -530,7 +530,8 @@ local function fit(value) return type(value) == "number" and value == value and 
 
 --[[ Where we may be, and how we're moving, to start working out how we're moving from: a list of { x, y, z, vx, vy,
 vz }. Two, if we may be on either side of the places' plane, and none, if fewer than three places were heard twice. Also
-returns whether the places are all in a plane, so that either side fits as well.
+returns whether those places are all in a plane and we're off it, so that either side fits as well, and how many
+places they are.
 
 A place heard twice says how far away it was at any moment in between, near enough: over a couple of seconds the
 distance changes steadily, unless we're close. So we know how far each place was at one moment, though we heard each at
@@ -552,7 +553,7 @@ local function moving_starts(groups)
             first, last = math.max(first, newest.age), math.min(last, before.age)
         end
     end
-    if #rated < 3 then return {}, false end
+    if #rated < 3 then return {}, false, #rated end
 
     -- A moment between each place's two fixes, if there's one, and how far each place was then.
     local moment, heard, points = (first + last) / 2, {}, {}
@@ -587,7 +588,7 @@ local function moving_starts(groups)
         if not (fit(v[1]) and fit(v[2]) and fit(v[3])) then v = { 0, 0, 0 } end
         starts[#starts + 1] = { p[1] + v[1] * moment, p[2] + v[2] * moment, p[3] + v[3] * moment, v[1], v[2], v[3] }
     end
-    return starts, flat
+    return starts, flat, #rated
 end
 
 -- The fixes we can work with: each with a place, a distance (not less than nothing) and an age, which are numbers; and
@@ -655,7 +656,7 @@ local function locate(fixes, speed)
     -- We moved. How fast the distances changed only says how fast we went towards or away from each place: seen from
     -- far away, places close together are all in much the same direction, and say nothing of our speed across it.
     -- Places heard twice say how we were moving, near enough.
-    local starts, flat = moving_starts(groups)
+    local starts, flat, rated = moving_starts(groups)
     local towards = speed
     for _, start in ipairs(starts) do
         local velocity = sqrt(start[4] ^ 2 + start[5] ^ 2 + start[6] ^ 2)
@@ -680,8 +681,19 @@ local function locate(fixes, speed)
             if not known then places[#places + 1] = fix.at end
         end
     end
+    -- Places all in a plane can't say which side of it we are, moving or not. (The distances, each heard from
+    -- somewhere else, may put a computer which stood still in the plane itself: don't take that for an answer.)
+    local function either_side(one, other)
+        if not other then return nil, "ambiguous" end
+        if other[2] > one[2] then one, other = other, one end
+        return nil, "ambiguous", { round(one[1]), round(one[2]), round(one[3]) },
+            { round(other[1]), round(other[2]), round(other[3]) }
+    end
+    local can_fit = #recent >= MOVING_FIXES and #places >= 4
+    if flat and not can_fit and rated == #groups then return either_side(starts[1], starts[2]) end
+
     local best
-    if #recent >= MOVING_FIXES and #places >= 4 then
+    if can_fit then
         local fits = {}
         if #starts == 0 then starts = { { x, y, z }, far_side({ x, y, z }, places) } end
         for _, start in ipairs(starts) do
@@ -699,8 +711,11 @@ local function locate(fixes, speed)
             local apart = length(sub(other, best))
             local slack = DISAGREEMENT * (best[5] / (#recent - 6) + ((fit(best[6]) and best[6] or 0) * CLOCK) ^ 2)
             if apart >= TOLERANCE and other[5] - best[5] <= slack then
+                if flat then return either_side(best, other) end
                 best[4] = best[4] + apart
             end
+        elseif flat then
+            return either_side(best)
         end
         -- Standing still's error goes by how fast we're moving, which this says best.
         if best and fit(best[6]) and best[6] > speed then

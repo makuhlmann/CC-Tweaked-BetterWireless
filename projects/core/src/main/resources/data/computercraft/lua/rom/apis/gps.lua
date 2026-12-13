@@ -157,6 +157,8 @@ function locate(_nTimeout, _bDebug, _bCells)
         if nX then
             x, y, z, nError = nX, nY, nZ, nOff
         elseif nY == "ambiguous" then
+            -- What we made of less no longer holds.
+            x, y, z, nError = nil, nil, nil, nil
             tOne, tOther = nZ, nOff
         end
     end
@@ -167,8 +169,9 @@ function locate(_nTimeout, _bDebug, _bCells)
     local bMoved, bStood = false, false
     local function same(nOne, nOther) return math.abs(nOne - nOther) <= 1e-6 end
 
-    -- What the cells say of that, between each one's two newest fixes: that we moved, and that we stood still (if the
-    -- newer is from since we started listening). Also how many fixes they gave.
+    -- What the cells say of that, between each one's newest fix and the one before (a while before: a phone measures
+    -- the cell it's using more often than that): that we moved, and that we stood still (if the newest is from since
+    -- we started listening). Also how many fixes they gave.
     local function watch_cells()
         local tCells = cells()
         if not tCells then return false, false, 0 end
@@ -181,18 +184,19 @@ function locate(_nTimeout, _bDebug, _bCells)
                     tPlace = {}
                     tPlaces[sKey] = tPlace
                 end
-                -- The two newest.
-                if not tPlace[1] or tFix.age < tPlace[1].age then
-                    tPlace[1], tPlace[2] = tFix, tPlace[1]
-                elseif not tPlace[2] or tFix.age < tPlace[2].age then
-                    tPlace[2] = tFix
-                end
+                tPlace[#tPlace + 1] = tFix
             end
         end
         local bCellMoved, bCellStood = false, false
         for _, tPlace in pairs(tPlaces) do
-            local tNewest, tBefore = tPlace[1], tPlace[2]
-            if tBefore and tBefore.age - tNewest.age >= AGAIN then
+            local tNewest, tBefore
+            for _, tFix in ipairs(tPlace) do
+                if not tNewest or tFix.age < tNewest.age then tNewest = tFix end
+            end
+            for _, tFix in ipairs(tPlace) do
+                if tFix.age - tNewest.age >= AGAIN and (not tBefore or tFix.age < tBefore.age) then tBefore = tFix end
+            end
+            if tBefore then
                 if not same(tNewest.distance, tBefore.distance) then
                     bCellMoved = true
                 elseif tNewest.age <= nElapsed then

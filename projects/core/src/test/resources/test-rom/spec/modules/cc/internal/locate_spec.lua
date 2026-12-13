@@ -155,6 +155,35 @@ describe("cc.internal.locate", function()
             end
         end)
 
+        it("can't tell which side of places in a plane a computer on the move is", function()
+            -- Four hosts at one height, each heard twice by a computer going along 530 blocks below: either side of
+            -- them fits as well. (It used to be put in their plane.)
+            local level = { { 2500, 600, 1500 }, { 2510, 600, 1500 }, { 2500, 600, 1510 }, { 2510, 600, 1510 } }
+            local function heard_at(speed, places)
+                local function at(age) return { 100 - speed * age, 70, -40 + speed / 2 * age } end
+                local list = {}
+                for k = 1, 2 * places do
+                    local place, age = level[(k - 1) % places + 1], (2 * places - k) * 0.5
+                    list[k] = { x = place[1], y = place[2], z = place[3], distance = distance(place, at(age)), age = age }
+                end
+                return list
+            end
+
+            local x, why, one, other = locate(heard_at(30, 4))
+            expect({ x, why }):same { nil, "ambiguous" }
+            expect(distance(other, { 100, 70, -40 }) <= 0.05):describe(textutils.serialise(other)):eq(true)
+            expect(distance(one, { 100, 1130, -40 }) <= 0.05):describe(textutils.serialise(one)):eq(true)
+
+            -- At walking pace the distances say less of where either place is, but as much of there being two.
+            x, why, one, other = locate(heard_at(4, 4))
+            expect({ x, why }):same { nil, "ambiguous" }
+            expect({ one[1], one[3] }):same { other[1], other[3] }
+            expect(math.abs(one[2] + other[2] - 1200) <= 0.05):describe(textutils.serialise { one, other }):eq(true)
+
+            -- Three hosts, each heard twice: too few fixes to work out how it's moving, but enough to know that.
+            expect({ (select(2, locate(heard_at(4, 3)))) }):same { "ambiguous" }
+        end)
+
         it("says how far off a computer which turned may be", function()
             -- North for a while, then east for the last two seconds.
             local function at(age)

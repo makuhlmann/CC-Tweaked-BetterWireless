@@ -348,6 +348,39 @@ describe("The gps library", function()
                 expect(locate_with(function() return { a1, a2, b1, b2 } end, true)):same { n = 4, 12, 23, 52, 0 }
             end)
 
+            it("takes a cell measured often to stay put by a fix from a while before", function()
+                -- A phone measures the cell it's using every 0.4 seconds or so: the fix before the newest is too
+                -- close to it to say much.
+                local function fixes()
+                    local list = {}
+                    for i = 0, 6 do
+                        list[#list + 1] = {
+                            id = 7, x = 40, y = 30, z = 20, distance = (vector.new(40, 30, 20) - here):length(),
+                            age = 0.1 + 0.4 * i, verified = true,
+                        }
+                    end
+                    for _, at in ipairs { { -60, 90, 10 }, { 10, 70, -80 }, { 80, 40, 90 } } do
+                        list[#list + 1] = {
+                            id = 8, x = at[1], y = at[2], z = at[3], distance = (vector.new(at[1], at[2], at[3]) - here):length(),
+                            age = 5, verified = true,
+                        }
+                    end
+                    return list
+                end
+                -- No hosts at all: the cells say where it is, and that one says it hasn't moved.
+                local result, took
+                local computer = fake_computer.make_computer(1, function(env)
+                    result = table.pack(env.gps.locate(5, false, true))
+                    took = env.os.clock()
+                end)
+                fake_computer.add_api(computer, "rom/apis/gps.lua")
+                fake_computer.add_modem(computer, "back")
+                computer.env.net = { cell = { fixes = fixes } }
+                listen({ computer }, 1)
+                expect(result):same { n = 4, 12, 23, 52, 0 }
+                expect(took):eq(0.5)
+            end)
+
             it("does without them on a computer which doesn't listen for cells", function()
                 expect(locate_with(function() return nil, "Not listening for cells" end, true)):same { n = 1 }
                 expect(locate_with(function() error("No crypto") end, true)):same { n = 1 }

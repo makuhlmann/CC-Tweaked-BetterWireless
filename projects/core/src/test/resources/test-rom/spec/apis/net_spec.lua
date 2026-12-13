@@ -441,6 +441,17 @@ describe("The net library", function()
             expect.error(net.cell.send, "1"):eq("bad argument #2 (string expected, got nil)")
         end)
 
+        it("gives the cells' fixes for GPS, or says why not", function()
+            -- A list (none, as no cell is heard here) if an earlier test left a phone listening.
+            local fixes, why = net.cell.fixes()
+            if fixes == nil then
+                expect(why):eq("Not listening for cells")
+                expect({ net.cell.locate() }):same { nil, "Not listening for cells" }
+            else
+                expect(fixes):same {}
+            end
+        end)
+
         it("sees files changed by another program, though it keeps what it read", function()
             write("/.net/messages", { { from = "1", text = "new", time = 1000, read = false, n = 1 } })
             expect(net.cell.info().unread):eq(1)
