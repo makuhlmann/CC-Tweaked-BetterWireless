@@ -11,9 +11,11 @@ describe("The gps library", function()
             gps.locate()
             gps.locate(1)
             gps.locate(1, true)
+            gps.locate(1, true, true)
 
             expect.error(gps.locate, ""):eq("bad argument #1 (number expected, got string)")
             expect.error(gps.locate, 1, ""):eq("bad argument #2 (boolean expected, got string)")
+            expect.error(gps.locate, 1, true, ""):eq("bad argument #3 (boolean expected, got string)")
         end)
     end)
 
@@ -51,6 +53,15 @@ describe("The gps library", function()
             return computers
         end
 
+        -- Let the hosts send for a while, the computer listening.
+        local function listen(computers, seconds)
+            fake_computer.run_all(computers, false)
+            for _ = 1, seconds * 4 do
+                fake_computer.advance_all(computers, 0.25)
+                fake_computer.run_all(computers, false)
+            end
+        end
+
         it("locates a computer", function()
             local computer, modem = gps_receiver(12, 23, 52, function(env)
                 expect({ env.gps.locate() }):same { 12, 23, 52, 0 }
@@ -62,9 +73,62 @@ describe("The gps library", function()
                 { 5, 5, 10 },
             })
 
-            fake_computer.run_all(computers, false)
-            fake_computer.advance_all(computers, 2)
+            -- Once a host has been heard again, as far away as before: it stays put.
+            listen(computers, 4)
             fake_computer.run_all(computers, { computer })
+        end)
+
+        it("doesn't answer before a host is heard again, which says it stays put", function()
+            local starts = { 0.1, 0.35, 0.6, 0.85 }
+            stub(math, "random", function() return table.remove(starts, 1) end)
+            local result, took
+            local computer, modem = gps_receiver(12, 23, 52, function(env)
+                result = { env.gps.locate() }
+                took = env.os.clock()
+            end)
+            local computers = gps_hosts(computer, modem, { { 5, 5, 5 }, { 10, 5, 5 }, { 5, 10, 5 }, { 5, 5, 10 } })
+
+            -- All four are heard by 1.7 seconds: the first again at 2.2.
+            listen(computers, 2)
+            expect(result):eq(nil)
+            listen(computers, 1)
+            expect(result):same { 12, 23, 52, 0 }
+            expect(took):eq(2.25)
+        end)
+
+        it("answers when the time is up, taking it that it stayed put", function()
+            local starts = { 0.1, 0.35, 0.6, 0.85 }
+            stub(math, "random", function() return table.remove(starts, 1) end)
+            local result
+            local computer, modem = gps_receiver(12, 23, 52, function(env) result = { env.gps.locate(2) } end)
+            local computers = gps_hosts(computer, modem, { { 5, 5, 5 }, { 10, 5, 5 }, { 5, 10, 5 }, { 5, 5, 10 } })
+            listen(computers, 2)
+            expect(result):same { 12, 23, 52, 0 }
+        end)
+
+        it("doesn't wait for a host which was heard once and has gone quiet", function()
+            local starts = { 0.1, 0.35, 0.6, 0.85, 0.5 }
+            stub(math, "random", function() return table.remove(starts, 1) end)
+            local result, took
+            local computer, modem
+            computer, modem = gps_receiver(12, 23, 52, function(env)
+                result = { env.gps.locate(10) }
+                took = env.os.clock()
+            end)
+            local computers = gps_hosts(computer, modem, { { 5, 5, 5 }, { 10, 5, 5 }, { 5, 10, 5 }, { 5, 5, 10 }, { 9, 9, 9 } })
+            local fifth = computers[5]
+
+            -- The computer walks, so it must hear each host twice. The fifth host is heard once, at 1 second, and
+            -- then stops: by 3.7 seconds the others have been heard twice, but it isn't given up on yet.
+            fake_computer.run_all(computers, false)
+            for step = 1, 32 do
+                computer.position = vector.new(12 + step, 23, 52)
+                if step == 6 then fifth.step = function() return false end end
+                fake_computer.advance_all(computers, 0.25)
+                fake_computer.run_all(computers, false)
+            end
+            expect(result and #result):eq(4)
+            expect(took > 4 and took < 6):describe("Took " .. tostring(took)):eq(true)
         end)
 
         pending("locates computers at random positions", function()
@@ -147,7 +211,9 @@ describe("The gps library", function()
             -- Once it has heard each host twice, it knows. It might have turned since, which it can't hear yet.
             expect(result and #result):eq(4)
             expect({ result[1], result[2], result[3] }):same { where.x, where.y, where.z }
-            expect(result[4] > 0 and result[4] <= 8):describe("The error, " .. tostring(result[4])):eq(true)
+            -- That's 8 blocks. And it doesn't know to better than a tick when it heard each host, which counts for as
+            -- much again, 50 blocks from hosts 5 apart.
+            expect(result[4] > 8 and result[4] <= 16):describe("The error, " .. tostring(result[4])):eq(true)
         end)
 
         it("fails to locate a computer with insufficient hosts", function()
@@ -240,9 +306,54 @@ describe("The gps library", function()
                 { 5, 5, 10 },
             })
 
-            fake_computer.run_all(computers, false)
-            fake_computer.advance_all(computers, 2)
+            listen(computers, 4)
             fake_computer.run_all(computers, { computer })
+        end)
+
+        describe("with cells", function()
+            -- Three hosts at one height, which can't say whether the computer is above or below them.
+            local level = { { 5, 5, 5 }, { 10, 5, 5 }, { 5, 5, 10 } }
+            local here = vector.new(12, 23, 52)
+
+            -- What a phone would say of a cell: where it says it is, and how far away it was, twice.
+            local function cell(x, y, z, verified, distance)
+                distance = distance or (vector.new(x, y, z) - here):length()
+                return
+                    { id = 7, x = x, y = y, z = z, distance = distance, age = 0.4, verified = verified },
+                    { id = 7, x = x, y = y, z = z, distance = distance, age = 2.4, verified = verified }
+            end
+
+            local function locate_with(fixes, use)
+                local result
+                local computer, modem = gps_receiver(here.x, here.y, here.z, function(env)
+                    result = table.pack(env.gps.locate(5, false, use))
+                end)
+                computer.env.net = { cell = { fixes = fixes } }
+                listen(gps_hosts(computer, modem, level), 6)
+                return result
+            end
+
+            it("uses them when asked to", function()
+                local fixes = function() return { cell(40, 30, 20, true) } end
+                expect(locate_with(fixes, true)):same { n = 4, 12, 23, 52, 0 }
+                expect(locate_with(fixes, false)):same { n = 1 }
+                expect(locate_with(fixes, nil)):same { n = 1 }
+            end)
+
+            it("only takes the word of cells anyone could fake when the others aren't enough", function()
+                expect(locate_with(function() return { cell(40, 30, 20, false) } end, true)):same { n = 4, 12, 23, 52, 0 }
+                -- One which checked out says where we are: the other's word, which doesn't fit, isn't taken.
+                local a1, a2 = cell(40, 30, 20, true)
+                local b1, b2 = cell(-30, 60, 10, false, 500)
+                expect(locate_with(function() return { a1, a2, b1, b2 } end, true)):same { n = 4, 12, 23, 52, 0 }
+            end)
+
+            it("does without them on a computer which doesn't listen for cells", function()
+                expect(locate_with(function() return nil, "Not listening for cells" end, true)):same { n = 1 }
+                expect(locate_with(function() error("No crypto") end, true)):same { n = 1 }
+                expect(locate_with(function() return { 5, "cell", { x = "here" }, {} } end, true)):same { n = 1 }
+                expect(locate_with(nil, true)):same { n = 1 }
+            end)
         end)
     end)
 end)

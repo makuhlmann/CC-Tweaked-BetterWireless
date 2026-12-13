@@ -112,23 +112,47 @@ describe("cc.internal.locate", function()
         local spread = { { 0, 300, 0 }, { 2000, 0, 0 }, { 0, 0, 1000 }, { 2000, 300, 1000 }, { 1000, 250, -500 }, { 1000, 10, 1500 } }
 
         -- Where it is, and the error: no more than a turn since the third newest place's fix (0.8 seconds) could
-        -- account for, at its speed.
-        local function exactly(list, where, speed)
+        -- account for, at its speed, and `doubt` more, as it doesn't know to better than a tick when each fix was
+        -- heard.
+        local function exactly(list, where, speed, doubt)
             local x, y, z, off = locate(list)
             expect({ x, y, z }):same(where)
-            expect(off <= 2 * speed * 0.8 + 0.01):describe("The error, " .. tostring(off)):eq(true)
+            local turn = 2 * speed * 0.8
+            expect(off > turn and off <= turn + doubt):describe("The error, " .. tostring(off)):eq(true)
         end
 
         it("finds a computer going steadily in a straight line exactly", function()
             local function at(age) return { 1000 - 5 * age, 70 + 0.5 * age, 400 + 3 * age } end
-            exactly(heard(spread, 12, at), { 1000, 70, 400 }, math.sqrt(5 ^ 2 + 0.5 ^ 2 + 3 ^ 2))
+            exactly(heard(spread, 12, at), { 1000, 70, 400 }, math.sqrt(5 ^ 2 + 0.5 ^ 2 + 3 ^ 2), 2)
         end)
 
         it("finds a computer walking past a small constellation", function()
             -- A 10-block cube 300 blocks away, each host heard twice.
             local cube = { { 0, 70, 0 }, { 10, 70, 0 }, { 0, 70, 10 }, { 0, 80, 0 } }
             local function at(age) return { 300 - 4 * age, 64, 100 } end
-            exactly(heard(cube, 8, at), { 300, 64, 100 }, 4)
+            -- From there the hosts are all in much the same direction, so a tick's doubt counts for more.
+            exactly(heard(cube, 8, at), { 300, 64, 100 }, 4, 10)
+        end)
+
+        it("finds a computer going steadily under one satellite, which standing still puts far off", function()
+            -- Four hosts 8 blocks apart, 3000 blocks away, each heard twice, two seconds apart, half a second after
+            -- the last: the distances, each from somewhere else, put a computer which stood still hundreds of blocks
+            -- off, and the fit used to start from there and not find its way back.
+            local satellite = { { 2500, 600, 1500 }, { 2508, 600, 1500 }, { 2500, 600, 1508 }, { 2504, 606, 1504 } }
+            for _, velocity in ipairs { { 4.3, 0, 0 }, { -3, 0, 3 }, { 0, 0, -30 }, { 20, 5, 20 } } do
+                local function at(age) return { 100 - velocity[1] * age, 70 - velocity[2] * age, -40 - velocity[3] * age } end
+                local list = {}
+                for k = 1, 8 do
+                    local place, age = satellite[(k - 1) % 4 + 1], (8 - k) * 0.5
+                    list[k] = { x = place[1], y = place[2], z = place[3], distance = distance(place, at(age)), age = age }
+                end
+                local x, y, z, off = locate(list)
+                local miss = distance({ x, y, z }, at(0))
+                expect(miss <= 0.05):describe(("Going %s, %s, %s: off by %.2f"):format(
+                    velocity[1], velocity[2], velocity[3], miss
+                )):eq(true)
+                expect(off > 0 and off < math.huge):describe("The error, " .. tostring(off)):eq(true)
+            end
         end)
 
         it("says how far off a computer which turned may be", function()

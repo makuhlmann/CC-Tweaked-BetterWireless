@@ -1696,6 +1696,21 @@ cell = {
         return cellular().locate()
     end,
 
+    --[[- What `net.cell.locate` works from: each cell heard lately which says where it is, and how far away it was,
+    each time the phone measured that over the last ten seconds. [`gps.locate`] adds these to what its hosts say, if
+    asked to. Programs can work with them too: to draw the cells on a map, say, or to tell how far the nearest is.
+
+    @treturn[1] { { id = number, x = number, y = number, z = number, distance = number, age = number, verified = boolean }... }
+    The fixes: the cell's ID, where it says it is, how far away it was, how many seconds ago that was, and whether
+    its system information checked out (the phone's own network's does, and its partners'), which anyone else's
+    could be made up.
+    @treturn[2] nil If this computer isn't listening for cells.
+    @treturn[2] string Why not.
+    ]]
+    fixes = function()
+        return cellular().fixes()
+    end,
+
     --[[- Activate this computer's SIM on a network, with a code from the network's administrator. Activating again, with
     a new code, moves a subscription to this computer.
 

@@ -10,7 +10,7 @@ local function printUsage()
     print("Usages:")
     print(programName .. " host [power <dBm>]")
     print(programName .. " host <x> <y> <z> [power <dBm>]")
-    print(programName .. " locate")
+    print(programName .. " locate [cells]")
 end
 
 local tArgs = { ... }
@@ -22,8 +22,14 @@ end
  local sCommand = tArgs[1]
 if sCommand == "locate" then
     -- "gps locate"
-    -- Just locate this computer (this will print the results)
-    gps.locate(5, true)
+    -- Just locate this computer (this will print the results), with the cells around too if asked
+    if tArgs[2] == "cells" and #tArgs == 2 then
+        gps.locate(5, true, true)
+    elseif #tArgs == 1 then
+        gps.locate(5, true)
+    else
+        printUsage()
+    end
 
 elseif sCommand == "host" then
     -- "gps host"

@@ -30,13 +30,26 @@ Additionally, you will need another computer and a wireless modem, in order to t
 
 ## Picking an area
 First, choose a place to build your GPS constellation. This should be a 10x10x10 cube, though you can make this smaller
-if needed. A computer which stays put is found exactly, even far from a small constellation. One which moves while it
-listens (a player walking with a pocket computer) hears each host from somewhere else, so it listens until it has heard
-each host twice (about four seconds) and works out how it's moving as well as where it is: exactly, if it went steadily
-in a straight line. It may have turned since the last few hosts it heard, which they can't show yet, and
+if needed. A computer which stays put is found exactly, even far from a small constellation: it knows it stays put
+once it hears a host again as far away as before, two to four seconds after it started listening. One which moves while
+it listens (a player walking with a pocket computer) hears each host from somewhere else, so it listens until it has
+heard each host twice (about four seconds) and works out how it's moving as well as where it is: exactly, if it went
+steadily in a straight line. It may have turned since the last few hosts it heard, which they can't show yet, and
 [`gps.locate`] allows for that in how far off it says it may be (a few blocks at walking pace). Turns earlier on make
 the fit worse, and more so far from a small constellation: hosts far apart from each other, and at different heights
 (on hills, or towers, hundreds of blocks apart), serve moving computers better than a cube does.
+
+Seen from hundreds of blocks away, the hosts of a small constellation (or of one satellite) are all in much the same
+direction, so a block's difference in a distance means many blocks across. A computer on the move never knows to
+better than a tick when it heard each host, which alone is a fifth of a block at walking pace: from one satellite it
+may be off by tens of blocks while it walks, and by hundreds once it weaves or turns, and [`gps.locate`] says so. Hosts
+all at one height, as on a flat platform, can't say whether a computer is above or below them, so there's no position
+at all: give at least one host another height.
+
+Cells of a cellular network which say where they are (`celld set pos`) help with all of that. On a phone, or a computer
+which listens for cells (`cell on`), `gps.locate(5, false, true)` (or `gps locate cells`) adds the cells it hears to the
+hosts: one cell on the ground tells which side of a flat satellite the computer is on, and three find a walking player
+to within a block or so, where the satellite alone is tens of blocks out.
 
 Every computer must be loaded in order for other computers to use GPS, so it is recommended to build your GPS
 constellation in a single chunk that will always be loaded. You may want to choose an area in an already chunk-loaded

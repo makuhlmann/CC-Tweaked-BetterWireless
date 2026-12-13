@@ -1837,6 +1837,36 @@ function Phone:info()
     }
 end
 
+--[[- The cells heard lately which say where they are, and how far away each was each time we measured it over the
+last few seconds: what we work out where we are from, and what GPS can add to its hosts.
+
+@treturn { { id = number, x = number, y = number, z = number, distance = number, age = number, verified = boolean }... }
+Each fix: the cell, where it says it is, how far away it was, how many seconds ago, and whether the cell's system
+information checked out (as our network's does, and partners'), rather than being something anyone could fake.
+]]
+function Phone:fixes()
+    local now, ids = self.stack.clock(), {}
+    for id in pairs(self.heard) do ids[#ids + 1] = id end
+    table.sort(ids)
+    local fixes = {}
+    for _, id in ipairs(ids) do
+        local cell = self.heard[id]
+        if cell.pos and cell.track and now - cell.heard <= FORGET then
+            local verified = false
+            for _, entry in pairs(cell.networks) do
+                if entry.verified then verified = true end
+            end
+            for _, seen in ipairs(cell.track) do
+                fixes[#fixes + 1] = {
+                    id = id, x = cell.pos[1], y = cell.pos[2], z = cell.pos[3], distance = seen.distance,
+                    age = now - seen.at, verified = verified,
+                }
+            end
+        end
+    end
+    return fixes
+end
+
 --[[- Work out where we are, from the cells heard which say where they are, and how far away each was lately (which
 also says how we're moving). Cells whose system information checked out (our network's, and partners') are used if
 they're enough; otherwise any which say where they are, which anyone could fake.
@@ -1849,25 +1879,9 @@ they're enough; otherwise any which say where they are, which anyone could fake.
 @treturn[2] string Why not.
 ]]
 function Phone:locate()
-    local now, ids = self.stack.clock(), {}
-    for id in pairs(self.heard) do ids[#ids + 1] = id end
-    table.sort(ids)
-    local checked, all = {}, {}
-    for _, id in ipairs(ids) do
-        local cell = self.heard[id]
-        if cell.pos and cell.track and now - cell.heard <= FORGET then
-            local verified = false
-            for _, entry in pairs(cell.networks) do
-                if entry.verified then verified = true end
-            end
-            for _, seen in ipairs(cell.track) do
-                local fix = {
-                    x = cell.pos[1], y = cell.pos[2], z = cell.pos[3], distance = seen.distance, age = now - seen.at,
-                }
-                all[#all + 1] = fix
-                if verified then checked[#checked + 1] = fix end
-            end
-        end
+    local checked, all = {}, self:fixes()
+    for _, fix in ipairs(all) do
+        if fix.verified then checked[#checked + 1] = fix end
     end
     local x, y, z, off = solver.locate(checked)
     if not x and #all > #checked then x, y, z, off = solver.locate(all) end

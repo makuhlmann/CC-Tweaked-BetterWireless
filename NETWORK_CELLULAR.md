@@ -299,7 +299,10 @@ the design above:
     signed system information. A phone keeps how far away each such cell was when it last heard it (the distance a
     modem message has, as GPS uses) and works out where it is from them (`cell locate`, `net.cell.locate()`), with
     the solver GPS uses (`cc.internal.locate`): the cells whose system information checked out (its own network's,
-    and partners') if they're enough, otherwise any, which anyone could fake. A phone which stays put is found
+    and partners') if they're enough, otherwise any, which anyone could fake. `net.cell.fixes()` gives what it
+    works from, and `gps.locate(timeout, debug, true)` (`gps locate cells`) adds that to what GPS's hosts say, by the
+    same rule: one satellite's hosts are all in much the same direction, which finds a computer on the move poorly, and
+    cells on the ground are what's missing. A phone which stays put is found
     exactly. One which moves heard each cell at another time, from somewhere else, so it keeps each cell's distances
     of the last 10 seconds (up to 8, from system information and, for its own cell, from what it sends, no closer
     than 0.4 seconds apart), and from 8 or more of at least 4 cells works out how it's moving as well as where it is:

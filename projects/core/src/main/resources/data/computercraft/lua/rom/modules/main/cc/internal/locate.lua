@@ -37,6 +37,10 @@ local MAX_FIXES = 256
 -- The furthest a place may be from the origin, and a fix from its place, in blocks: well beyond any world's edge, and
 -- small enough that squaring it is exact.
 local LIMIT = 2 ^ 31
+-- How well we know when a fix was heard, in seconds: a computer's clock goes in twentieths of a second, and so does
+-- where it is, so a fix is from up to that long before we take it to be (which is off by about this much, as such
+-- things are measured). A computer on the move was that much further along, or less far, than we take it to have been.
+local CLOCK = 0.015
 
 local function sub(a, b) return { a[1] - b[1], a[2] - b[2], a[3] - b[3] } end
 local function add(a, b) return { a[1] + b[1], a[2] + b[2], a[3] + b[3] } end
@@ -460,9 +464,9 @@ local function moving(fixes, from, speed)
         }, { g1, g2, g3, h1, h2, h3 }
     end
 
-    local state = { from[1], from[2], from[3], 0, 0, 0 }
+    local state = { from[1], from[2], from[3], from[4] or 0, from[5] or 0, from[6] or 0 }
     local fit = misfit(state)
-    for _ = 1, 20 do
+    for _ = 1, 30 do
         local before = fit
         local step = solve6(normal(state))
         if not step then return nil end
@@ -477,14 +481,16 @@ local function moving(fixes, from, speed)
             end
             for k = 1, 6 do step[k] = step[k] * 0.5 end
         end
-        -- Done once a step hardly helps: a micrometre's misfit, or a millionth of it.
-        if not moved or before - fit <= 1e-12 + 1e-6 * before then break end
+        -- Done once it fits, or a step hardly helps: a micrometre's misfit, or a billionth of it. (Places close
+        -- together and far away leave a long, narrow valley to follow, where each step helps only a little.)
+        if not moved or fit <= 1e-12 or before - fit <= 1e-12 + 1e-9 * before then break end
     end
+    local velocity = sqrt(state[4] ^ 2 + state[5] ^ 2 + state[6] ^ 2)
 
-    -- How well the fixes fit: along the direction where our position is least certain, given the velocity can make up
-    -- for some of it (the inverse's corner for our position).
+    -- How well the fixes fit, and no better than we know when each was heard (`CLOCK`): along the direction where our
+    -- position is least certain, given the velocity can make up for some of it (the inverse's corner for our position).
     local off = 0
-    local slack = DISAGREEMENT * fit / (#fixes - 6)
+    local slack = DISAGREEMENT * (fit / (#fixes - 6) + (velocity * CLOCK) ^ 2)
     if slack > 1e-12 then
         local m = normal(state)
         local corner = zero()
@@ -515,13 +521,74 @@ local function moving(fixes, from, speed)
         if known then known.age = math.min(known.age, fix.age) else newest[#newest + 1] = { at = fix.at, age = fix.age } end
     end
     table.sort(newest, function(a, b) return a.age < b.age end)
-    local velocity = sqrt(state[4] ^ 2 + state[5] ^ 2 + state[6] ^ 2)
     local unseen = newest[3] and newest[3].age or 0
-    return state[1], state[2], state[3], off + 2 * math.max(speed, velocity) * unseen, fit
+    return state[1], state[2], state[3], off + 2 * math.max(speed, velocity) * unseen, fit, velocity
 end
 
 -- Whether a value is a number we can work with: not NaN, and not too big.
 local function fit(value) return type(value) == "number" and value == value and math.abs(value) <= LIMIT end
+
+--[[ Where we may be, and how we're moving, to start working out how we're moving from: a list of { x, y, z, vx, vy,
+vz }. Two, if we may be on either side of the places' plane, and none, if fewer than three places were heard twice. Also
+returns whether the places are all in a plane, so that either side fits as well.
+
+A place heard twice says how far away it was at any moment in between, near enough: over a couple of seconds the
+distance changes steadily, unless we're close. So we know how far each place was at one moment, though we heard each at
+another, and so where we were then, as if we'd stood still. How fast each distance changed is how fast we went towards
+or away from that place, and from several places, how we were moving.
+
+`groups` has each place's fixes, the newest first. Starting from where standing still puts us instead finds the wrong
+answer when the places are close together and far away: the distances, each from somewhere else, then put us
+hundreds of blocks off, and the fit doesn't find its way back from there. ]]
+local function moving_starts(groups)
+    local rated, first, last = {}, 0, math.huge
+    for _, group in ipairs(groups) do
+        local newest, before = group[1], group[2]
+        if before and before.age <= MOVING_WINDOW and before.age - newest.age > 0.05 then
+            rated[#rated + 1] = {
+                at = newest.at, distance = newest.distance, age = newest.age,
+                rate = (newest.distance - before.distance) / (before.age - newest.age),
+            }
+            first, last = math.max(first, newest.age), math.min(last, before.age)
+        end
+    end
+    if #rated < 3 then return {}, false end
+
+    -- A moment between each place's two fixes, if there's one, and how far each place was then.
+    local moment, heard, points = (first + last) / 2, {}, {}
+    for i, place in ipairs(rated) do
+        heard[i] = {
+            x = place.at[1], y = place.at[2], z = place.at[3], age = 0,
+            distance = math.max(0, place.distance + place.rate * (place.age - moment)),
+        }
+        points[i] = place.at
+    end
+    local x, y, z, other = still(heard, 0, true)
+    local candidates, flat = {}, false
+    if x then
+        candidates = { { x, y, z }, far_side({ x, y, z }, points) }
+    elseif y == "ambiguous" and z and other then
+        candidates, flat = { z, other }, true
+    end
+
+    local starts = {}
+    for _, p in ipairs(candidates) do
+        local m, r = zero(), { 0, 0, 0 }
+        for _, place in ipairs(rated) do
+            local offset = sub(p, place.at)
+            local d = length(offset)
+            if d > 0 then
+                add_outer(m, scale(offset, 1 / d), 1)
+                r = add(r, scale(offset, place.rate / d))
+            end
+        end
+        local inv = inverse(m)
+        local v = inv and times(inv, r) or { 0, 0, 0 }
+        if not (fit(v[1]) and fit(v[2]) and fit(v[3])) then v = { 0, 0, 0 } end
+        starts[#starts + 1] = { p[1] + v[1] * moment, p[2] + v[2] * moment, p[3] + v[3] * moment, v[1], v[2], v[3] }
+    end
+    return starts, flat
+end
 
 -- The fixes we can work with: each with a place, a distance (not less than nothing) and an age, which are numbers; and
 -- only the newest, if there are too many.
@@ -585,9 +652,23 @@ local function locate(fixes, speed)
     local x, y, z, off = still(fixes, speed, true)
     if not x or off == 0 then return x, y, z, off end
 
-    -- We moved: if we've enough fixes of the last few seconds, of enough places, work out how, which may say better
-    -- where we are. Start from where standing still put us, and from the far side of the places' plane, where we may
-    -- be instead, and keep whichever fits better.
+    -- We moved. How fast the distances changed only says how fast we went towards or away from each place: seen from
+    -- far away, places close together are all in much the same direction, and say nothing of our speed across it.
+    -- Places heard twice say how we were moving, near enough.
+    local starts, flat = moving_starts(groups)
+    local towards = speed
+    for _, start in ipairs(starts) do
+        local velocity = sqrt(start[4] ^ 2 + start[5] ^ 2 + start[6] ^ 2)
+        if fit(velocity) then speed = math.max(speed, velocity) end
+    end
+    if speed > towards then
+        local sx, sy, sz, s_off = still(fixes, speed, true)
+        if sx then x, y, z, off = sx, sy, sz, s_off end
+    end
+
+    -- If we've enough fixes of the last few seconds, of enough places, work out how we're moving, which may say better
+    -- where we are. Start from where the places heard twice put us (or else where standing still did), and from the
+    -- far side of the places' plane, where we may be instead, and keep whichever fits better.
     local recent, places = {}, {}
     for _, fix in ipairs(list) do
         if fix.age <= MOVING_WINDOW then
@@ -602,12 +683,13 @@ local function locate(fixes, speed)
     local best
     if #recent >= MOVING_FIXES and #places >= 4 then
         local fits = {}
-        for _, start in ipairs { { x, y, z }, far_side({ x, y, z }, places) } do
-            local mx, my, mz, moving_off, fit = moving(recent, start, speed)
-            if mx then fits[#fits + 1] = { mx, my, mz, moving_off, fit } end
+        if #starts == 0 then starts = { { x, y, z }, far_side({ x, y, z }, places) } end
+        for _, start in ipairs(starts) do
+            local mx, my, mz, moving_off, fit, velocity = moving(recent, start, speed)
+            if mx then fits[#fits + 1] = { mx, my, mz, moving_off, fit, velocity } end
             -- A fit with no misfit to speak of is where we are: the far side can't fit as well, unless the places
             -- are all in a plane, as for standing still.
-            if mx and fit <= 1e-9 then break end
+            if mx and fit <= 1e-9 and not flat then break end
         end
         table.sort(fits, function(a, b) return a[5] < b[5] end)
         best = fits[1]
@@ -615,9 +697,16 @@ local function locate(fixes, speed)
         local other = fits[2]
         if other then
             local apart = length(sub(other, best))
-            if apart >= TOLERANCE and other[5] - best[5] <= DISAGREEMENT * best[5] / (#recent - 6) then
+            local slack = DISAGREEMENT * (best[5] / (#recent - 6) + ((fit(best[6]) and best[6] or 0) * CLOCK) ^ 2)
+            if apart >= TOLERANCE and other[5] - best[5] <= slack then
                 best[4] = best[4] + apart
             end
+        end
+        -- Standing still's error goes by how fast we're moving, which this says best.
+        if best and fit(best[6]) and best[6] > speed then
+            speed = best[6]
+            x, y, z, off = still(fixes, speed, true)
+            if not x then return round(best[1]), round(best[2]), round(best[3]), round(best[4]) end
         end
         -- The quick error is never more than the full one: if this beats it, it beats that.
         if best and best[4] < off then return round(best[1]), round(best[2]), round(best[3]), round(best[4]) end

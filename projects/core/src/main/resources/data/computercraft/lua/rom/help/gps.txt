@@ -5,6 +5,7 @@ GPS hosts send their positions every two seconds, and other computers only liste
 
 ex:
 "gps locate" will listen for nearby GPS hosts, and try to determine the position of the computer or turtle.
+"gps locate cells" also uses the cells around which say where they are, on a phone or a computer which listens for cells: see "help cell".
 "gps host" will try to determine the position, and host a GPS server if successful.
 "gps host 10 20 30" will host a GPS server, using the manually entered position 10,20,30.
 "gps host 10 20 30 power 30" does the same, sending with 30 dBm (placed computers may go up to 50), to reach further.

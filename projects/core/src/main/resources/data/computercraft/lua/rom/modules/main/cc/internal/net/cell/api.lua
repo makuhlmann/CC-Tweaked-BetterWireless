@@ -1472,6 +1472,12 @@ function api.locate()
     return phone_instance:locate()
 end
 
+function api.fixes()
+    load()
+    if not phone_instance then return nil, "Not listening for cells" end
+    return phone_instance:fixes()
+end
+
 function api.startCore()
     require_crypto()
     local config = read_table(CORE_CONFIG)

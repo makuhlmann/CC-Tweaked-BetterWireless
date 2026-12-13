@@ -35,6 +35,33 @@ describe("Cellular positions", function()
         expect(acme.net.errors):same {}
     end)
 
+    it("says what it works that out from, for GPS to add to its hosts", function()
+        math.randomseed(1)
+        local acme = operator(cells)
+        local phone = acme.add_phone(1, here)
+        acme.net.advance(5)
+
+        -- Each cell, each time it was measured: its own network's cells' word can be taken.
+        local fixes, seen = phone:fixes(), {}
+        for _, fix in ipairs(fixes) do
+            local at = { fix.x, fix.y, fix.z }
+            expect(math.abs(fix.distance - distance(at, here)) < 1e-9):eq(true)
+            expect(fix.age >= 0 and fix.age <= 10):describe("The age, " .. tostring(fix.age)):eq(true)
+            expect(fix.verified):eq(true)
+            seen[fix.id] = (seen[fix.id] or 0) + 1
+        end
+        for _, tower in ipairs(acme.towers) do
+            expect((seen[tower.id] or 0) >= 2):describe("Fixes of cell " .. tower.id):eq(true)
+        end
+
+        -- A computer without a SIM hears them too, but has no way to check them.
+        local listener = acme.add_phone(2, here, false, { activated = false })
+        acme.net.advance(5)
+        fixes = listener:fixes()
+        expect(#fixes >= 4):eq(true)
+        for _, fix in ipairs(fixes) do expect(fix.verified):eq(false) end
+    end)
+
     it("works out how a phone is moving, and is exact again once it stops", function()
         math.randomseed(2)
         local acme = operator(cells)

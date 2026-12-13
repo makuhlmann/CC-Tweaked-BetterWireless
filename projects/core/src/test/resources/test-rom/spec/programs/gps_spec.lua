@@ -7,7 +7,7 @@ local capture = require "test_helpers".capture_program
 describe("The gps program", function()
     it("displays its usage when given no arguments", function()
         expect(capture("gps"))
-            :matches { ok = true, output = "Usages:\ngps host [power <dBm>]\ngps host <x> <y> <z> [power <dBm>]\ngps locate\n", error = "" }
+            :matches { ok = true, output = "Usages:\ngps host [power <dBm>]\ngps host <x> <y> <z> [power <dBm>]\ngps locate [cells]\n", error = "" }
     end)
 
     it("fails on a pocket computer", function()
@@ -23,5 +23,13 @@ describe("The gps program", function()
         expect(capture("gps locate"))
             :matches { ok = true, output = "Some debugging information.\n", error = "" }
         expect(locate):called_with(5, true)
+    end)
+
+    it("can locate the computer with the cells around too", function()
+        local locate = stub(gps, "locate", function() print("Some debugging information.") end)
+
+        expect(capture("gps locate cells"))
+            :matches { ok = true, output = "Some debugging information.\n", error = "" }
+        expect(locate):called_with(5, true, true)
     end)
 end)
