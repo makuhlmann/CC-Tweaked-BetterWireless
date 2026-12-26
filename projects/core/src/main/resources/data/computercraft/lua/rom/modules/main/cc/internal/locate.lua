@@ -272,14 +272,22 @@ local function still(fixes, speed, quick)
                 { round(other[1]), round(other[2]), round(other[3]) }
         end
     else
+        --[[ Along the places' own directions (ex, ey, ez), each taken at its own size. Places may be far further apart
+        one way than the others (hosts a few blocks apart, and one thousands of blocks away): taken together, that
+        looks like places which are all on a line, though each direction says as much as it would alone. ]]
         local m, r = zero(), { 0, 0, 0 }
         for _, row in ipairs(rows) do
-            add_outer(m, row[1], 1)
-            r = add(r, scale(row[1], row[2]))
+            local along = { dot(row[1], ex), dot(row[1], ey), dot(row[1], ez) }
+            add_outer(m, along, 1)
+            r = add(r, scale(along, row[2]))
         end
+        local size = { sqrt(m[1]), sqrt(m[5]), sqrt(m[9]) }
+        if size[1] == 0 or size[2] == 0 or size[3] == 0 then return nil, "ambiguous" end
+        for k = 1, 9 do m[k] = m[k] / (size[math.floor((k - 1) / 3) + 1] * size[(k - 1) % 3 + 1]) end
         local inv = inverse(m)
         if not inv then return nil, "ambiguous" end
-        p = add(first.at, times(inv, r))
+        local q = times(inv, { r[1] / size[1], r[2] / size[2], r[3] / size[3] })
+        p = add(first.at, add(scale(ex, q[1] / size[1]), add(scale(ey, q[2] / size[2]), scale(ez, q[3] / size[3]))))
     end
 
     -- Fit the distances as well as we can, the fresher ones counting for more (but not so much more that the others

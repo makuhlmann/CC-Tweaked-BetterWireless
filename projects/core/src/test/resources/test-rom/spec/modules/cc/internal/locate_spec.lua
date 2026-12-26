@@ -70,6 +70,28 @@ describe("cc.internal.locate", function()
         expect({ locate(fixes(hosts, { 5, 10, 5 })) }):same { 5, 10, 5, 0 }
     end)
 
+    -- A satellite of four hosts a few blocks apart, and another host far away: due south, and further off to one side.
+    local satellite = { { 109535, 2031, -681056 }, { 109528, 2031, -681056 }, { 109535, 2031, -681049 }, { 109529, 2025, -681050 } }
+    local far_hosts = { { 109527, 2030, -691049 }, { 137531, 2028, -651050 } }
+
+    it("finds a computer among hosts close together and one far away", function()
+        -- Whichever was heard last: it used to take them for places on a line when that was the far one, as seen
+        -- from there the others are all the same way.
+        for _, far in ipairs(far_hosts) do
+            local places = { far, table.unpack(satellite) }
+            for _, at in ipairs { { 108200.3, 150, -681300.7 }, { 112500, 64, -679000 }, { 109000, 300, -686000 } } do
+                for newest = 1, #places do
+                    local ages = {}
+                    for i = 1, #places do ages[i] = i == newest and 0 or 0.3 * i end
+                    expect({ locate(fixes(places, at, ages)) })
+                        :describe(("At %s, %s, %s with the far host at %s, %s, %s, hearing place %d last"):format(
+                            at[1], at[2], at[3], far[1], far[2], far[3], newest
+                        )):same { at[1], at[2], at[3], 0 }
+                end
+            end
+        end
+    end)
+
     describe("on the move", function()
         -- Going along at 5 blocks a second, hearing each place half a second after the last.
         local function moving(age) return { 1000 - 5 * age, 70, 400 } end
@@ -152,6 +174,30 @@ describe("cc.internal.locate", function()
                     velocity[1], velocity[2], velocity[3], miss
                 )):eq(true)
                 expect(off > 0 and off < math.huge):describe("The error, " .. tostring(off)):eq(true)
+            end
+        end)
+
+        it("finds a computer on the move among hosts close together and one far away", function()
+            -- Each host heard three times, two seconds apart, 0.4 seconds after the last, whichever was heard last.
+            for _, far in ipairs(far_hosts) do
+                local places = { far, table.unpack(satellite) }
+                local function at(age) return { 108200.3 - 9 * age, 150, -681300.7 - 9.4 * age } end
+                for newest = 1, #places do
+                    local list = {}
+                    for i, place in ipairs(places) do
+                        local phase = ((i - newest) % #places) * 0.4
+                        for _, age in ipairs { phase, phase + 2, phase + 4 } do
+                            list[#list + 1] = { x = place[1], y = place[2], z = place[3], distance = distance(place, at(age)), age = age }
+                        end
+                    end
+                    local x, y, z, off = locate(list)
+                    local what = ("With the far host at %s, %s, %s, hearing place %d last"):format(far[1], far[2], far[3], newest)
+                    expect(x):describe(what .. ": " .. tostring(y)):ne(nil)
+                    local miss = distance({ x, y, z }, at(0))
+                    expect(miss <= math.max(off, 0.05)):describe(("%s: off by %.2f, said %s"):format(what, miss, off)):eq(true)
+                    expect(off < math.huge):describe(what .. ": the error"):eq(true)
+                    yield()
+                end
             end
         end)
 
