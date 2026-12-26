@@ -26,7 +26,11 @@ public class ComputerThreadRunner implements AutoCloseable {
     private @MonotonicNonNull Throwable error = null;
 
     public ComputerThreadRunner() {
-        this.thread = new ComputerThread(1);
+        this(1);
+    }
+
+    public ComputerThreadRunner(int threadCount) {
+        this.thread = new ComputerThread(threadCount);
     }
 
     public ComputerThread thread() {

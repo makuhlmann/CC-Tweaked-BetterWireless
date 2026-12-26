@@ -15,8 +15,11 @@ import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.closeTo;
@@ -116,5 +119,83 @@ public class ComputerThreadTest {
         manager.createLoopingComputer();
 
         manager.startAndWait(computer);
+    }
+
+    /**
+     * The server thread submits computers, and so should not wait for a worker which has the lock, but isn't getting any
+     * processor time.
+     *
+     * @throws Exception If the computer fails.
+     */
+    @Test
+    public void testSubmitDoesNotWaitForLock() throws Exception {
+        // Ensure the worker and monitor are running.
+        manager.startAndWait(manager.createWorker((executor, timeout) -> {
+        }));
+
+        var executed = new CountDownLatch(2);
+        var first = manager.createWorker((executor, timeout) -> executed.countDown());
+        var second = manager.createWorker((executor, timeout) -> executed.countDown());
+
+        var submitter = new Thread(() -> {
+            first.executor().submit();
+            second.executor().submit();
+        });
+
+        manager.thread().computerLock.lock();
+        try {
+            submitter.start();
+            submitter.join(TimeUnit.SECONDS.toMillis(5));
+            assertFalse(submitter.isAlive(), "Submitting a computer should not wait for the lock");
+            assertTrue(manager.thread().hasPendingWork(), "Submitted computers should count as pending work");
+        } finally {
+            manager.thread().computerLock.unlock();
+        }
+
+        assertTrue(executed.await(5, TimeUnit.SECONDS), "Computers should run once the lock is released");
+    }
+
+    /**
+     * Submit computers from many threads at once, and check each computer runs after it was last submitted.
+     *
+     * @throws Exception If the computer fails.
+     */
+    @Test
+    public void testSubmitFromManyThreads() throws Exception {
+        final int computerCount = 16, submitterCount = 4, submissions = 50_000;
+
+        try (var runner = new ComputerThreadRunner(4)) {
+            var requested = new AtomicLong[computerCount];
+            var handled = new AtomicLong[computerCount];
+            var computers = new ComputerThreadRunner.Worker[computerCount];
+            for (var i = 0; i < computerCount; i++) {
+                var request = requested[i] = new AtomicLong();
+                var handle = handled[i] = new AtomicLong();
+                computers[i] = runner.createWorker((executor, timeout) -> handle.set(request.get()));
+            }
+
+            var submitters = new ArrayList<Thread>();
+            for (var i = 0; i < submitterCount; i++) {
+                var offset = i;
+                var submitter = new Thread(() -> {
+                    for (var j = 0; j < submissions; j++) {
+                        var computer = (offset + j) % computerCount;
+                        requested[computer].incrementAndGet();
+                        computers[computer].executor().submit();
+                    }
+                });
+                submitters.add(submitter);
+                submitter.start();
+            }
+            for (var submitter : submitters) submitter.join();
+
+            for (var i = 0; i < computerCount; i++) {
+                var computer = i;
+                assertTrue(
+                    ConcurrentHelpers.waitUntil(() -> handled[computer].get() == requested[computer].get(), 5, TimeUnit.SECONDS),
+                    "Computer " + i + " should run after it was last submitted"
+                );
+            }
+        }
     }
 }

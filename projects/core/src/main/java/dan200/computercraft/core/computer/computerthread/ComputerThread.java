@@ -18,7 +18,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Objects;
+import java.util.Queue;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -114,7 +116,7 @@ public final class ComputerThread implements ComputerScheduler {
     /**
      * The current task manager.
      */
-    private @Nullable Thread monitor;
+    private volatile @Nullable Thread monitor;
 
     /**
      * The array of current workers, and their owning threads.
@@ -133,11 +135,23 @@ public final class ComputerThread implements ComputerScheduler {
     private final long latency;
     private final long minPeriod;
 
-    private final ReentrantLock computerLock = ThreadUtils.newReentrantLock("ComputerThread.computerLock");
+    @VisibleForTesting
+    final ReentrantLock computerLock = ThreadUtils.newReentrantLock("ComputerThread.computerLock");
     private final @GuardedBy("computerLock") Condition workerWakeup = computerLock.newCondition();
-    private final @GuardedBy("computerLock") Condition monitorWakeup = computerLock.newCondition();
 
     private final AtomicInteger idleWorkers = new AtomicInteger(0);
+
+    /**
+     * Executors which have been submitted, but are not on the {@link #computerQueue} yet.
+     * <p>
+     * Computers are mostly submitted from the server thread, which must never wait for {@link #computerLock}: when the
+     * processor is busy, it may be a long time before the thread holding the lock gets to run again. Instead, we leave
+     * the executor here, and whoever has the lock next moves it to the queue.
+     *
+     * @see #queue(ExecutorImpl)
+     * @see #acceptSubmitted()
+     */
+    private final Queue<ExecutorImpl> submitted = new ConcurrentLinkedQueue<>();
 
     /**
      * Active queues to execute.
@@ -275,61 +289,110 @@ public final class ComputerThread implements ComputerScheduler {
         advanceState(CLOSED);
 
         // Signal the monitor to finish, but don't wait for it to stop.
-        computerLock.lock();
-        try {
-            monitorWakeup.signal();
-        } finally {
-            computerLock.unlock();
-        }
+        wakeMonitor();
 
         return true;
     }
 
     /**
+     * Wake the {@link Monitor} up, or stop it from going to sleep if it's still awake.
+     */
+    private void wakeMonitor() {
+        LockSupport.unpark(monitor);
+    }
+
+    /**
      * Mark a computer as having work, enqueuing it on the thread.
      * <p>
-     * You must be holding {@link ExecutorImpl}'s {@code queueLock} when calling this method - it should only
-     * be called from {@code enqueue}.
+     * This never waits for the {@link #computerLock}, and so is safe to call from the server thread.
+     * <p>
+     * This should only be called from {@link ExecutorImpl#submit()}, once the executor is marked as being on the queue.
      *
      * @param executor The computer to execute work on.
      */
     private void queue(ExecutorImpl executor) {
-        computerLock.lock();
-        try {
-            if (state.get() != RUNNING) throw new IllegalStateException("ComputerThread is no longer running");
+        if (state.get() != RUNNING) throw new IllegalStateException("ComputerThread is no longer running");
 
-            // Ensure we've got a worker running.
-            ensureRunning();
+        submitted.add(executor);
 
-            updateRuntimes(null);
-
-            // We're not currently on the queue, so update its current execution time to
-            // ensure its at least as high as the minimum.
-            var newRuntime = minimumVirtualRuntime;
-
-            if (executor.virtualRuntime == 0) {
-                // Slow down new computers a little bit.
-                newRuntime += scaledPeriod();
-            } else {
-                // Give a small boost to computers which have slept a little.
-                newRuntime -= latency / 2;
+        do {
+            if (!computerLock.tryLock()) {
+                // Whoever has the lock may have already looked at the submitted executors, so have the monitor wait for
+                // the lock in our place. If there's no monitor yet, then the lock is held by another call to this
+                // method, which will check for submitted executors again below.
+                wakeMonitor();
+                return;
             }
 
-            executor.virtualRuntime = Math.max(newRuntime, executor.virtualRuntime);
+            try {
+                acceptSubmitted();
+            } finally {
+                computerLock.unlock();
+            }
 
-            var wasBusy = isBusy();
-            // Add to the queue, and signal the workers.
-            computerQueue.add(executor);
-            workerWakeup.signal();
+            // Another thread may have submitted an executor, and failed to acquire the lock while we were holding it.
+        } while (!submitted.isEmpty());
+    }
 
-            // If we've transitioned into a busy state, notify the monitor. This will cause it to sleep for scaledPeriod
-            // instead of the longer wakeup duration.
-            if (!wasBusy && isBusy()) monitorWakeup.signal();
-        } finally {
-            computerLock.unlock();
+    /**
+     * Move all {@linkplain #submitted submitted} executors to the {@link #computerQueue}.
+     */
+    @GuardedBy("computerLock")
+    private void acceptSubmitted() {
+        // Only remove the executor once it's on the queue, so that hasPendingWork never misses it.
+        ExecutorImpl executor;
+        while ((executor = submitted.peek()) != null) {
+            accept(executor);
+            submitted.remove();
         }
     }
 
+    /**
+     * Add an executor to the {@link #computerQueue}, and ensure there is a worker to run it.
+     *
+     * @param executor The computer to execute work on.
+     */
+    @GuardedBy("computerLock")
+    private void accept(ExecutorImpl executor) {
+        // Ensure we've got a worker running.
+        ensureRunning();
+
+        updateRuntimes(null);
+
+        // We're not currently on the queue, so update its current execution time to
+        // ensure its at least as high as the minimum.
+        var newRuntime = minimumVirtualRuntime;
+
+        if (executor.virtualRuntime == 0) {
+            // Slow down new computers a little bit.
+            newRuntime += scaledPeriod();
+        } else {
+            // Give a small boost to computers which have slept a little.
+            newRuntime -= latency / 2;
+        }
+
+        executor.virtualRuntime = Math.max(newRuntime, executor.virtualRuntime);
+
+        var wasBusy = isBusy();
+        // Add to the queue, and signal the workers.
+        computerQueue.add(executor);
+        workerWakeup.signal();
+
+        // If we've transitioned into a busy state, notify the monitor. This will cause it to sleep for scaledPeriod
+        // instead of the longer wakeup duration.
+        if (!wasBusy && isBusy()) wakeMonitor();
+    }
+
+    /**
+     * Take the next executor to run from the {@link #computerQueue}.
+     *
+     * @return The next executor, or {@code null} if there is no work to do.
+     */
+    @GuardedBy("computerLock")
+    private @Nullable ExecutorImpl pollExecutor() {
+        acceptSubmitted();
+        return computerQueue.pollFirst();
+    }
 
     /**
      * Update the {@link ExecutorImpl#virtualRuntime}s of all running tasks, and then update the
@@ -420,7 +483,7 @@ public final class ComputerThread implements ComputerScheduler {
      */
     @VisibleForTesting
     boolean hasPendingWork() {
-        return computerQueueSize() > 0;
+        return !submitted.isEmpty() || computerQueueSize() > 0;
     }
 
     /**
@@ -440,7 +503,7 @@ public final class ComputerThread implements ComputerScheduler {
      */
     @VisibleForTesting
     boolean isFullyIdle() {
-        return computerQueueSize() == 0 && idleWorkers.get() >= workerCount();
+        return !hasPendingWork() && idleWorkers.get() >= workerCount();
     }
 
     private void workerFinished(WorkerThread worker) {
@@ -474,6 +537,8 @@ public final class ComputerThread implements ComputerScheduler {
     /**
      * Observes all currently active {@link WorkerThread}s and terminates their tasks once they have exceeded the hard
      * abort limit.
+     * <p>
+     * This also queues {@linkplain #submitted submitted} executors when the thread submitting them could not.
      *
      * @see TimeoutState
      */
@@ -490,17 +555,24 @@ public final class ComputerThread implements ComputerScheduler {
 
         private void runImpl() {
             while (state.get() < CLOSED) {
-                computerLock.lock();
-                try {
-                    // If we've got more work than we have capacity for it, then we'll need to pause a task soon, so
-                    // sleep for a single pause duration. Otherwise we only need to wake up to set the soft/hard abort
-                    // flags, which are far less granular.
-                    monitorWakeup.awaitNanos(isBusy() ? scaledPeriod() : MONITOR_WAKEUP);
-                } catch (InterruptedException e) {
-                    LOG.error("Monitor thread interrupted. Computers may behave very badly!", e);
+                if (!submitted.isEmpty()) {
+                    computerLock.lock();
+                    try {
+                        acceptSubmitted();
+                    } finally {
+                        computerLock.unlock();
+                    }
+                }
+
+                // If we've got more work than we have capacity for it, then we'll need to pause a task soon, so
+                // sleep for a single pause duration. Otherwise we only need to wake up to set the soft/hard abort
+                // flags, which are far less granular.
+                // If wakeMonitor was called since we last slept, then this returns immediately, and so we'll never miss
+                // an executor submitted after the check above.
+                LockSupport.parkNanos(this, isBusy() ? scaledPeriod() : MONITOR_WAKEUP);
+                if (Thread.interrupted()) {
+                    LOG.error("Monitor thread interrupted. Computers may behave very badly!");
                     break;
-                } finally {
-                    computerLock.unlock();
                 }
 
                 checkRunners();
@@ -605,7 +677,7 @@ public final class ComputerThread implements ComputerScheduler {
                 computerLock.lock();
                 try {
                     idleWorkers.getAndIncrement();
-                    while ((executor = computerQueue.pollFirst()) == null) {
+                    while ((executor = pollExecutor()) == null) {
                         if (state.get() >= STOPPING) return;
 
                         // We should never interrupt() the worker, so this should be fine.
