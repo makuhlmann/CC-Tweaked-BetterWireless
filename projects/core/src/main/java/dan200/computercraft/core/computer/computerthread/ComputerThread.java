@@ -62,7 +62,19 @@ public final class ComputerThread implements ComputerScheduler {
         .setPriority((Thread.NORM_PRIORITY + Thread.MAX_PRIORITY) / 2)
         .build();
 
-    private static final ThreadFactory workerFactory = ThreadUtils.lowPriorityFactory("Computer-Worker");
+    /**
+     * The priority of the worker threads. This is above the threads which generate and render terrain (other mods' ones
+     * typically run at {@link Thread#NORM_PRIORITY}), and no higher than the server thread. Any lower, computers stand
+     * still for seconds at a time while those threads keep the CPU busy, which is fatal for ones steering a ship.
+     * <p>
+     * Computers can't take over the CPU: there's only a few workers, and {@link TimeoutState} limits how long each
+     * computer runs.
+     */
+    static final int WORKER_PRIORITY = 7;
+
+    private static final ThreadFactory workerFactory = ThreadUtils.builder("Computer-Worker")
+        .setPriority(WORKER_PRIORITY)
+        .build();
 
     /**
      * How often the computer thread monitor should run.

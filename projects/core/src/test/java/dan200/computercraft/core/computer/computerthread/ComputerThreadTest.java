@@ -42,6 +42,17 @@ public class ComputerThreadTest {
         manager.close();
     }
 
+    /**
+     * Computers run before the threads which generate terrain, but don't get in the way of the server thread.
+     */
+    @Test
+    public void testWorkerPriority() throws Exception {
+        var computer = manager.createWorker((executor, timeout) ->
+            assertEquals(ComputerThread.WORKER_PRIORITY, Thread.currentThread().getPriority()));
+
+        manager.startAndWait(computer);
+    }
+
     @Test
     public void testSoftAbort() throws Exception {
         var computer = manager.createWorker((executor, timeout) -> {
