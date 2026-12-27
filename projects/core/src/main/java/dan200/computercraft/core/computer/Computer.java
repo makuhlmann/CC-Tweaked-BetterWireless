@@ -120,6 +120,18 @@ public class Computer {
     }
 
     /**
+     * Queue an event which this computer asked for and which only comes once. Unlike other events, these aren't dropped
+     * when lots of events are waiting.
+     *
+     * @param event The event's name
+     * @param args  The event's arguments
+     * @see ComputerExecutor#queueReply(String, Object[])
+     */
+    void queueReply(String event, @Nullable Object @Nullable [] args) {
+        executor.queueReply(event, args);
+    }
+
+    /**
      * Queue a task to be run on the main thread, using {@link MainThreadScheduler}.
      *
      * @param runnable The task to run

@@ -113,7 +113,7 @@ public final class Environment implements IAPIEnvironment {
                 timer.ticksLeft--;
                 if (timer.ticksLeft <= 0) {
                     // Queue the "timer" event
-                    queueEvent(TIMER_EVENT, entry.getIntKey());
+                    computer.queueReply(TIMER_EVENT, new Object[]{ entry.getIntKey() });
                     it.remove();
                 }
             }

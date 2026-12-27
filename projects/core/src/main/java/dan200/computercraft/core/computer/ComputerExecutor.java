@@ -58,7 +58,20 @@ import java.util.concurrent.locks.ReentrantLock;
  */
 final class ComputerExecutor implements ComputerScheduler.Worker {
     private static final Logger LOG = LoggerFactory.getLogger(ComputerExecutor.class);
-    private static final int QUEUE_LIMIT = 256;
+
+    /**
+     * The number of events which can be waiting before further ones are dropped.
+     *
+     * @see #queueEvent(String, Object[])
+     */
+    static final int QUEUE_LIMIT = 256;
+
+    /**
+     * The number of events which can be waiting before even {@linkplain #queueReply(String, Object[]) replies} are
+     * dropped. Programs don't get anywhere near this, but one which keeps starting timers and never waits for them must
+     * not use up all memory.
+     */
+    static final int REPLY_LIMIT = 8192;
 
     private final Computer computer;
     private final ComputerEnvironment computerEnvironment;
@@ -265,12 +278,31 @@ final class ComputerExecutor implements ComputerScheduler.Worker {
     }
 
     /**
-     * Queue an event if the computer is on.
+     * Queue an event if the computer is on. This is dropped if there's already {@link #QUEUE_LIMIT} events waiting.
      *
      * @param event The event's name
      * @param args  The event's arguments
      */
     void queueEvent(String event, @Nullable Object @Nullable [] args) {
+        queueEvent(event, args, QUEUE_LIMIT);
+    }
+
+    /**
+     * Queue an event which the computer asked for and which only comes once, such as a timer going off or a task on the
+     * server thread finishing.
+     * <p>
+     * A program waiting for one of these never continues if it's dropped. Unlike {@linkplain #queueEvent(String, Object[])
+     * other events}, they're thus still queued when a flood of events (from peripherals or modems, say) has filled the
+     * queue.
+     *
+     * @param event The event's name
+     * @param args  The event's arguments
+     */
+    void queueReply(String event, @Nullable Object @Nullable [] args) {
+        queueEvent(event, args, REPLY_LIMIT);
+    }
+
+    private void queueEvent(String event, @Nullable Object @Nullable [] args, int limit) {
         // Events should be skipped if we're not on.
         if (!isOn) return;
 
@@ -278,7 +310,7 @@ final class ComputerExecutor implements ComputerScheduler.Worker {
             // And if we've got some command in the pipeline, then don't queue events - they'll
             // probably be disposed of anyway.
             // We also limit the number of events which can be queued.
-            if (closed || command != null || eventQueue.size() >= QUEUE_LIMIT) return;
+            if (closed || command != null || eventQueue.size() >= limit) return;
 
             eventQueue.offer(new Event(event, args));
         }

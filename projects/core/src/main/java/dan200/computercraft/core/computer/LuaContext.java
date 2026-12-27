@@ -32,15 +32,15 @@ class LuaContext implements ILuaContext {
                     eventArguments[0] = taskID;
                     eventArguments[1] = true;
                     System.arraycopy(results, 0, eventArguments, 2, results.length);
-                    computer.queueEvent("task_complete", eventArguments);
+                    computer.queueReply("task_complete", eventArguments);
                 } else {
-                    computer.queueEvent("task_complete", new Object[]{ taskID, true });
+                    computer.queueReply("task_complete", new Object[]{ taskID, true });
                 }
             } catch (LuaException e) {
-                computer.queueEvent("task_complete", new Object[]{ taskID, false, e.getMessage() });
+                computer.queueReply("task_complete", new Object[]{ taskID, false, e.getMessage() });
             } catch (Exception t) {
                 LOG.error(Logging.JAVA_ERROR, "Error running task", t);
-                computer.queueEvent("task_complete", new Object[]{
+                computer.queueReply("task_complete", new Object[]{
                     taskID, false, "Java Exception Thrown: " + t,
                 });
             }
