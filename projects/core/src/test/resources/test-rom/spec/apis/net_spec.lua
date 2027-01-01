@@ -779,6 +779,24 @@ describe("The net library", function()
             clean()
         end)
 
+        it("keeps whether the phone may use two cells at once", function()
+            expect(net.cell.info().two_links):eq(true)
+            expect(net.cell.setTwoLinks(false)):eq(true)
+            expect(net.cell.info().two_links):eq(false)
+            local file = fs.open("/.net/phone", "r")
+            expect(textutils.unserialise(file.readAll())):same { single_link = true }
+            file.close()
+            expect(net.cell.setTwoLinks(true)):eq(true)
+            expect(net.cell.info().two_links):eq(true)
+            expect.error(net.cell.setTwoLinks, "yes"):eq("bad argument #1 (boolean expected, got string)")
+            expect.error(net.cell.setTwoLinks):eq("bad argument #1 (boolean expected, got nil)")
+
+            -- What a file says which isn't true counts as on.
+            write("/.net/phone", { single_link = "yes" })
+            expect(net.cell.info().two_links):eq(true)
+            clean()
+        end)
+
         it("keeps whether the phone sets the time zone from its network's", function()
             local info = net.cell.info()
             expect({ info.auto_time_zone, info.network_time_zone }):same { true, nil }

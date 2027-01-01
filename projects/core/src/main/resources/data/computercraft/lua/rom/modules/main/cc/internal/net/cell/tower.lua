@@ -10,7 +10,9 @@
 A cell broadcasts signed system information every few seconds (the same signed bytes each time, until something in it
 changes or they're ten seconds old, so phones needn't check them again), relays phones' attach handshakes to the core,
 and carries their packets: sealed with the key it shares with each phone over the radio, and sealed tunnels to the
-gateway behind it. When a phone reports a stronger cell, it asks the core to hand the phone over.
+gateway behind it. When a phone reports a stronger cell, it asks the core to hand the phone over. A phone on the move may
+use another cell as well as this one: each carries all its packets, with the numbers the phone and the core gave them, so
+whoever gets one twice can tell. The phone says which other cell it uses, and the cell tells the core.
 
 A cell is on a carrier: 5MHz of a cellular band, paired downlink and uplink (see `cc.internal.net.bands`). It sends
 its system information on the carrier's beacon channel, and listens on an uplink channel of its own, which phones
@@ -386,11 +388,20 @@ function Tower:radio(phone, message)
                 op = "replay", teid = context.teid, since = value.resync, before = common.counter_time(sealed_at),
             })
         end
+        -- The phone says which other cell it uses at once with us (or none), and since when (by its clock): its core
+        -- hears each change, once.
+        if type(value.links_at) == "number" and value.links_at > (context.links_at or 0) and value.links_at <= sealed_at
+            and (value.also == false or is_id(value.also)) then
+            context.links_at = value.links_at
+            link.control_send({
+                op = "links", teid = context.teid, also = value.also, since = value.links_at, first = value.first == true,
+            })
+        end
         if type(value.p) == "string" then
             -- A cell which only carries messages carries no packets: its phones have no route for them anyway.
             if self.service == "sms" then return end
             -- Up the tunnel to the gateway.
-            local sealed = link.tunnel:seal({ teid = context.teid, packet = value.p })
+            local sealed = link.tunnel:seal({ teid = context.teid, packet = value.p, n = value.n })
             if sealed then
                 local ok, err = self.stack:udp_send(self.socket, link.core, common.TUNNEL_PORT, sealed)
                 if not ok then self.stack.log("Cell couldn't tunnel a phone's packet: " .. tostring(err)) end
@@ -400,8 +411,10 @@ function Tower:radio(phone, message)
         elseif value.sms_ack ~= nil then
             link.control_send({ op = "sms_ack", teid = context.teid, id = value.sms_ack })
         elseif value.ping ~= nil then
-            -- The phone is checking we still know it. It may not have heard which channel is its own.
-            self:to_phone(phone, { op = "data", sealed = context.sealer:seal({ pong = true, dl = context.dl }) })
+            -- The phone is checking we still know it. It may not have heard which channel is its own. What it said comes
+            -- back to it, so it can tell how long we took.
+            local pong = type(value.ping) == "number" and value.ping or true
+            self:to_phone(phone, { op = "data", sealed = context.sealer:seal({ pong = pong, dl = context.dl }) })
         elseif is_id(value.target) and value.target ~= self.id
             and (not context.handing_over or self.stack.clock() - context.handing_over > 5) then
             -- The phone hears another cell better. If the handover doesn't happen, it may ask again later.
@@ -497,9 +510,13 @@ function Tower:control(message, link)
         local old = self.phones[message.phone]
         if old and old.link ~= link and self.asked:get(message.phone) ~= link then return end
         if old then forget(self, old) end
+        -- (The core may give us a phone we have again. It has the same key, so it must be the same sealer, for no two
+        -- messages to have the same counter.)
+        local sealer = old and old.key == message.key and old.sealer
+            or common.new_sealer(self.crypto, message.key, common.DOWNLINK, common.UPLINK, self.epoch)
         local context = {
             phone = message.phone, teid = message.teid, link = link, active = not message.handover,
-            sealer = common.new_sealer(self.crypto, message.key, common.DOWNLINK, common.UPLINK, self.epoch),
+            key = message.key, sealer = sealer,
         }
         self.phones[message.phone] = context
         link.by_teid[message.teid] = context
@@ -545,7 +562,7 @@ function Tower:downlink(data)
         if inner ~= nil then
             local context = type(inner) == "table" and link.by_teid[inner.teid]
             if not context or not context.active or type(inner.packet) ~= "string" or self.service == "sms" then return true end
-            local sealed = context.sealer:seal({ p = inner.packet })
+            local sealed = context.sealer:seal({ p = inner.packet, n = inner.n })
             if sealed then self:to_phone(context.phone, { op = "data", sealed = sealed }) end
             return true
         end

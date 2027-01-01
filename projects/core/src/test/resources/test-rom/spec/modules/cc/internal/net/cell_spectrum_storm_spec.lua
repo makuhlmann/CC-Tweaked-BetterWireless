@@ -112,8 +112,10 @@ describe("Cellular networks on many carriers, under stress,", function()
         what = ("%s, phone %d (%s)"):format(what, entry.id, phone.state)
         if not STATES[phone.state] then error(what .. ": not a state", 0) end
         if entry.sim == false and phone.state ~= "inactive" then error(what .. ": without a SIM, it only listens", 0) end
+        -- On the move, it uses a second cell as well, which gives it a channel too.
+        local second = phone.here.second
         for channel in pairs(phone.listening) do
-            if not BEACONS[channel] and channel ~= phone.here.dl then error(("%s: listens on %d"):format(what, channel), 0) end
+            if not BEACONS[channel] and channel ~= phone.here.dl and not (second and channel == second.dl) then error(("%s: listens on %d"):format(what, channel), 0) end
         end
         if phone.state == "attached" then
             if not phone.cell or not phone.uplinks[phone.cell] then error(what .. ": attached, but to no cell it can reach", 0) end
@@ -127,7 +129,7 @@ describe("Cellular networks on many carriers, under stress,", function()
             end
         end
         if count(phone.heard) > 32 then error(what .. ": heard " .. count(phone.heard), 0) end
-        if count(phone.uplinks) > count(phone.heard) + count(phone.cells) + 1 then error(what .. ": uplinks " .. count(phone.uplinks), 0) end
+        if count(phone.uplinks) > count(phone.heard) + count(phone.cells) + 2 then error(what .. ": uplinks " .. count(phone.uplinks), 0) end
         if stack:timer_count() > 64 then error(what .. ": timers " .. stack:timer_count(), 0) end
         -- Working out where it is takes a while, so only when asked.
         local x, y, z, off

@@ -16,6 +16,16 @@ Every couple of seconds, it compares its cell with the others it hears. If anoth
 tells its cell, which hands it over. If its cell goes quiet, it attaches again through the best one, keeping its
 address.
 
+On the move (as how far away cells are says), a cell may be gone in a moment, and another take its place. So the phone
+looks closer: every quarter of a second, going by the last thing it heard from each cell. When it has heard nothing from
+its own for half a second it asks whether it's there, and without an answer, asks another cell to take it at once. It
+sends again what it sent since it last heard its cell, with the same numbers, so what did get through isn't taken twice.
+
+And it uses a second cell at once with its own, at another site if it can (unless it was told not to, or it's a relay):
+every packet goes through both, and its network sends every packet to both, so losing either costs nothing. The better
+one is its own, for all the phone says it's doing. When the other is lost, or there's a better one, it asks that cell to
+take it while it keeps its own. Once it has stood still for a while, it goes back to one.
+
 A cell may be heard well enough, yet not hear the phone (at the edge of its coverage, say). So when an attach through a
 cell gets no answer, the phone leaves that cell alone for a while (longer each time it happens again) and attaches
 through the next best, of a partner if need be: only once there's nothing else does it try that cell again.
@@ -122,6 +132,8 @@ local SCAN_TIME = 3
 -- How long to leave a cell an attach through it got no answer from, in seconds: at first, then twice as long each time it
 -- happens again, up to the most.
 local FAILED_TIME, MAX_FAILED_TIME = 30, 300
+-- On the move, for how long it's left alone at most, in seconds: it may hear us well a few blocks on.
+local MOVING_FAILED_TIME = 5
 -- How many cells to try activating through, at most. Each which doesn't answer takes ATTACH_TIMEOUT.
 local MAX_ACTIVATION_CELLS = 8
 -- How many intervals a cell may be silent before we give up on it (but never less than SILENCE), when there's another
@@ -140,6 +152,27 @@ local RESUME_MARGIN = 8
 local RESUME_TIMEOUT = 3
 -- Packets sent while we've no cell to send them through: how many to hold at most, and for how long, in seconds.
 local MAX_HELD, HOLD_TIME = 32, 10
+-- Packets we sent lately, to send again if we lost our cell just before: for how long, in seconds.
+local SENT_TIME = 4
+-- We're on the move while a cell's distance has changed by this much, in blocks, in the last so many seconds.
+local MOVED, MOVING_TIME = 2, 10
+-- While we're on the move: how often to look at our cells, and how long another cell must be stronger to move to it, in
+-- seconds (with its last signal only, as the ones before it were from somewhere else).
+local QUICK_INTERVAL, QUICK_TRIGGER = 0.25, 0.5
+-- How long a cell of ours may be silent before we ask whether it's there, while we're on the move, in seconds; and how
+-- long it then has to answer: twice as long as answers take, but at least and at most so long.
+local PROBE_AFTER, MIN_PATIENCE, MAX_PATIENCE = 0.5, 0.25, 2
+-- How long a second cell may be silent before we stop using it, in seconds. It's kept a while, as it's often back in a
+-- moment, but makes way for any other.
+local SECOND_SILENCE = 20
+-- On the move, how long a cell we asked to take us has to answer before we also ask another, in seconds: twice as long as
+-- the last one took, but at least so long (and at most RESUME_TIMEOUT, after which its answer no longer counts).
+local MIN_RESUME = 0.4
+-- How many of our network's packets to remember the numbers of, to tell when one comes twice.
+local MAX_NUMBERS = 256
+-- How many cells' keys to remember after we've left them, and for how long, in seconds: messages to one cell are all sealed
+-- by one sealer, so no two are sealed with the same counter.
+local MAX_SEALERS, SEALER_TIME = 32, 60
 -- While camped (attached, or listening without a SIM): how often to listen on every carrier, for other networks and new
 -- carriers, and for how long, in seconds; and how long to keep listening on a carrier a network was last heard naming.
 local SCAN_PERIOD, SCAN_WINDOW, CARRIER_MEMORY = 60, 5, 300
@@ -184,6 +217,12 @@ end
 -- How many certificates' issuers to remember: a phone hears a few dozen cells at most.
 local MAX_ISSUERS = 64
 
+-- What belongs to each cell we use, of what we keep while attached: see `from_cell.attaching.accept`.
+local LINK_FIELDS = {
+    "cell", "sealer", "dl", "version", "last_heard", "last_check", "unanswered", "fast_check", "probed", "last_probe",
+    "unknown",
+}
+
 local Phone = {}
 Phone.__index = Phone
 
@@ -211,7 +250,7 @@ end
     on_message? = function(from:string, text:string),
     on_sent? = function(id:number, ok:boolean, reason:string|nil),
     on_activated? = function(info:table), relay? = function():boolean,
-    bands? = { string... }, pinned? = number, on_time_zone? = function(minutes:number),
+    bands? = { string... }, pinned? = number, on_time_zone? = function(minutes:number), two_links? = boolean,
 } options The stack; the `crypto` API; the modem cells are heard on, and what kind it is (`"wireless"` or
 `"ender"`); the time, as `os.epoch("utc")` gives; the
 phone's SIM key; its operator's network name, X25519 key and Ed25519 signing key, if it has been activated (and, if
@@ -224,8 +263,9 @@ when its state changes; what to call with each message; what to call when the ne
 refused it, or it couldn't be sent); what to call when it's activated, with the operator's keys and its subscription,
 to save them; whether this computer is a relay, whose cell's backhaul is this phone (so it avoids cells already as
 many relays from the core as a chain may have); the only bands it may use, and the only cell, if it was told (as
-`restrict` takes them); and what to call with the time zone the phone's network says (in minutes ahead of UTC), each
-time the phone attaches or moves to another cell where it says one, and whenever it says another.
+`restrict` takes them); what to call with the time zone the phone's network says (in minutes ahead of UTC), each
+time the phone attaches or moves to another cell where it says one, and whenever it says another; and whether it may use
+two cells at once on the move (as it may unless this is `false`).
 @treturn table The phone.
 ]]
 local function new(options)
@@ -254,6 +294,11 @@ local function new(options)
         -- channel, to each network and when; the channels we listen on, and when we last listened on every carrier
         -- (as if a minute ago: a phone without a SIM camps from the start, but has heard nothing yet).
         uplinks = {}, carriers = {}, listening = {}, last_scan = stack.clock() - SCAN_PERIOD,
+        two_links = options.two_links ~= false,
+        -- When we last noticed we'd moved, and last did what's done every second; how long cells take to answer (and
+        -- to take us), in seconds; the last number we gave a packet, those sent lately, and which of our network's came already.
+        moved_at = -math.huge, last_measure = -math.huge, answer_time = 0, resume_time = 0,
+        number = common.counter_now(options.epoch), sent = {}, came = common.new_duplicates(MAX_NUMBERS),
     }, Phone)
 
     if options.operator and type(options.operator.since) == "number" then
@@ -332,6 +377,8 @@ has no service.
 function Phone:restrict(band_list, pinned)
     self.allowed_bands = band_set(band_list)
     self.pinned = common.is_id(pinned) and pinned or nil
+    local second = self.state == "attached" and self.here.second
+    if second and not self:permits(second.cell) then self:drop_second(self.here) end
     self:update_listening()
     if not self.operator then return end
     -- If we're on a cell we may no longer use, or attaching to one, look again.
@@ -344,6 +391,15 @@ function Phone:restrict(band_list, pinned)
         self:enter("searching")
         self:attach()
     end
+end
+
+--[[- Let the phone use two cells at once while it's on the move, or only one.
+
+@tparam boolean enabled Whether it may. If not, it stops using a second cell at once.
+]]
+function Phone:set_two_links(enabled)
+    self.two_links = enabled
+    if self.state == "attached" and self.here.second and not enabled then self:drop_second(self.here) end
 end
 
 -- Whether a phone in a state camps: it's attached, or it only listens (it has no SIM). Searching, attaching or
@@ -387,9 +443,13 @@ function Phone:update_listening()
             if self:band_allowed(channel) then wanted[channel] = true end
         end
     end
-    local serving = self.cell and self.uplinks[self.cell]
-    if serving then wanted[bands.carrier_of(serving)] = true end
+    local second = self.state == "attached" and self.here.second or nil
+    for _, cell in ipairs { self.cell or -1, second and second.cell or -1 } do
+        local uplink = self.uplinks[cell]
+        if uplink then wanted[bands.carrier_of(uplink)] = true end
+    end
     if self.state == "attached" and self.here.dl then wanted[self.here.dl] = true end
+    if second and second.dl then wanted[second.dl] = true end
     -- A channel another interface on the modem has (a link of its own, put there by hand) is that one's: we can't
     -- hear cells there on this modem.
     local interface = self.stack.interfaces[INTERFACE]
@@ -431,7 +491,7 @@ end
 
 --[[- Our cell gave us a downlink channel of our own: listen there, and tell it we are, so it sends our frames there.
 
-@tparam table here The state's table.
+@tparam table here The state's table, or the second cell's (see `Phone:accepted`).
 @tparam number channel The channel.
 ]]
 function Phone:set_downlink(here, channel)
@@ -444,7 +504,7 @@ function Phone:set_downlink(here, channel)
         here.dl = channel
         self:update_listening()
     end
-    if here.sealer then self:to_cell(here.cell, { op = "data", sealed = here.sealer:seal({ dl = channel }) }) end
+    if here.sealer then self:tell(here, {}) end
 end
 
 --[[ Go into a state. The phone is in one at a time: `inactive`, `activating`, `searching`, `attaching`, `attached` or
@@ -534,11 +594,8 @@ function Phone:hear(src, message, signal, networks, distance, checked)
         self.heard[src] = cell
     end
     if checked then cell.checked = true end
-    table.insert(cell.samples, type(signal) == "number" and signal or -50)
-    if #cell.samples > SAMPLES then table.remove(cell.samples, 1) end
-    local total = 0
-    for _, sample in ipairs(cell.samples) do total = total + sample end
-    cell.signal, cell.heard = total / #cell.samples, now
+    self:notice_movement(cell, distance, now)
+    self:sample(cell, signal, now)
     cell.area = type(message.area) == "number" and message.area or nil
     cell.load = type(message.load) == "number" and message.load or nil
     -- Where the cell says it is, and how far away it was, to work out where we are. A cell which moved (or another with
@@ -568,6 +625,41 @@ function Phone:hear(src, message, signal, networks, distance, checked)
             self:heard_carrier(carrier, entry.network, now)
         end
     end
+end
+
+--[[ Whether we're on the move, from how far away a cell is (`distance`, as the modem said, if it did): note when it's not
+where it was when we last noted how far away it was. ]]
+function Phone:notice_movement(cell, distance, now)
+    if type(distance) ~= "number" or distance ~= distance then return end
+    if not cell.was_at then
+        cell.was_at = distance
+    elseif math.abs(distance - cell.was_at) >= MOVED then
+        local moving = self:moving()
+        cell.was_at, self.moved_at = distance, now
+        -- Look closer from now on, rather than once the second's over.
+        if not moving and self.state == "attached" then
+            self.stack:cancel(self.timer)
+            self.timer = self.stack:schedule(QUICK_INTERVAL, function() self:measure() end)
+        end
+    end
+end
+
+--- Whether we've been on the move lately.
+--
+-- @treturn boolean Whether we have.
+function Phone:moving()
+    return self.stack.clock() - self.moved_at < MOVING_TIME
+end
+
+-- Average a cell's last few signals, so one strong or weak broadcast doesn't move us. On the move, only the last counts:
+-- those before it were from somewhere else.
+function Phone:sample(cell, signal, now)
+    table.insert(cell.samples, type(signal) == "number" and signal or -50)
+    local most = self:moving() and 1 or SAMPLES
+    while #cell.samples > most do table.remove(cell.samples, 1) end
+    local total = 0
+    for _, value in ipairs(cell.samples) do total = total + value end
+    cell.signal, cell.heard = total / #cell.samples, now
 end
 
 -- How far away a cell which says where it is was, now (`distance`, as the modem said, if it did).
@@ -639,7 +731,9 @@ end
 -- Whether an attach through a cell got no answer lately: it may not hear us.
 function Phone:failed_lately(id, now)
     local failed = self.failed:get(id)
-    return failed ~= nil and now - failed.time < math.min(FAILED_TIME * 2 ^ (failed.count - 1), MAX_FAILED_TIME)
+    if not failed then return false end
+    local time = self:moving() and MOVING_FAILED_TIME or math.min(FAILED_TIME * 2 ^ (failed.count - 1), MAX_FAILED_TIME)
+    return now - failed.time < time
 end
 
 -- Whether a network is ours, or one we treat as ours.
@@ -711,18 +805,6 @@ function Phone:best(now, fits, others)
         end
     end
     return found
-end
-
--- Average a cell's last few signals, so one strong or weak broadcast doesn't move us.
-local function sample(cell, message, signal, now)
-    table.insert(cell.samples, type(signal) == "number" and signal or -50)
-    if #cell.samples > SAMPLES then table.remove(cell.samples, 1) end
-    local total = 0
-    for _, value in ipairs(cell.samples) do total = total + value end
-    cell.signal, cell.heard = total / #cell.samples, now
-    if message then
-        cell.area, cell.interval, cell.ul, cell.service = message.area, message.interval, message.ul, message.service
-    end
 end
 
 --- Whether the network we're attached through is another network, which we don't treat as home.
@@ -831,20 +913,31 @@ function Phone:radio(src, message, signal, distance)
                 used = true
             end
         end
-        if used then sample(cell, message, signal, now) end
-        if self.state == "searching" then self:attach() end
+        if used then
+            self:sample(cell, signal, now)
+            cell.area, cell.interval, cell.ul, cell.service = message.area, message.interval, message.ul, message.service
+            cell.version = type(message.v) == "number" and message.v or 0
+            -- On the move, a cell which didn't take us a moment ago may do now.
+            if self.state == "attached" and self:moving() then self.here.tried[src] = nil end
+        end
+        if self.state == "searching" then
+            self:attach()
+        elseif self.state == "attached" and self.here.fading and self:moving() then
+            -- It may be ours, back again, or one which could take us: there's no time to lose.
+            self:check(self.here)
+        end
         return
     end
 
-    -- The answer from a cell we asked to resume through, while ours is silent. A refusal says our network doesn't
-    -- know us, so we attach again: but anyone can send one, so the real answer still counts if it comes soon.
-    local resuming = self.state == "attached" and self.here.resuming
-    if resuming and src == resuming.cell then
-        if op == "accept" then return self:resumed(self.here, message, signal, distance) end
+    -- The answer from a cell we asked to take us. A refusal says our network doesn't know us, so we attach again: but
+    -- anyone can send one, so the real answer still counts if it comes soon.
+    local ask = self.state == "attached" and self.here.asked[src]
+    if ask then
+        if op == "accept" then return self:accepted(self.here, ask, message, signal, distance) end
         if op == "reject" then
             local here = self.here
             self.stack:schedule(REJECT_GRACE, function()
-                if self.here == here and here.resuming == resuming and here.fading then self:forgotten(here) end
+                if self.here == here and here.asked[src] == ask and (here.fading or here.unknown) then self:forgotten(here) end
             end)
             return
         end
@@ -854,6 +947,9 @@ function Phone:radio(src, message, signal, distance)
     -- a message has been opened with a key only our cell has, it may be from anyone, and mustn't spoil anything.
     local handlers, here = from_cell[self.state], self.here
     local handle = handlers and handlers[op]
+    -- While we use two cells, each has a table of its own, with what belongs to it under the same names.
+    local second = self.state == "attached" and here.second
+    if second and src == second.cell then here = second end
     if handle and src == here.cell then handle(self, here, message, signal, distance) end
 end
 
@@ -872,6 +968,7 @@ function from_cell.attaching.attach_reply(self, here, message)
     local info = payload and codec.decode(payload)
     if type(info) ~= "table" then return end
     if common.is_newer(info.v) then self.newer_heard = self.stack.clock() end
+    here.core_version = type(info.v) == "number" and info.v or 0
     self.subscriber = { id = info.id, number = info.number }
     -- Our network says what it's called. If that's not what we attached as, it was renamed while we were away (and
     -- we're roaming, or we'd have heard from its cells): it's called that from now on.
@@ -909,12 +1006,19 @@ function from_cell.attaching.accept(self, here, message)
     self:set_address(value.address)
     self.failed:remove(here.cell)
     local downlink = value.dl
-    -- What we keep while attached: the cell and the key we share with it; whether it still knows us (`last_heard`,
-    -- `last_check`, `unanswered`, `fast_check`), and whether it knows we've arrived, after a handover (`confirming`);
-    -- a cell to be handed over to (`candidate`); and how long our own network has been stronger (`home_since`).
+    -- What we keep while attached: the cell, the version it speaks and the key we share with it; whether it still knows
+    -- us (`last_heard`, `last_check`, `unanswered`, `fast_check`, `unknown`, and when we last asked whether it's there,
+    -- `probed` and `last_probe`), and whether it knows we've arrived, after a handover (`confirming`); a cell to be handed
+    -- over to (`candidate`); how long our own network has been stronger (`home_since`); the cells we asked to take us,
+    -- the last of them while it may still answer, those not to ask again for now, and which ask was last taken (`asked`,
+    -- `asking`, `tried` and `taken`); the keys we share with cells we used or asked lately (`sealers`); and a second cell
+    -- we use at once with it (`second`), which has its own of what belongs to a cell (LINK_FIELDS), and since when we've
+    -- used these two, or only the one (`links_at`).
     self:enter("attached", {
-        cell = here.cell, via = here.via, secret = here.secret, sealer = sealer,
+        cell = here.cell, via = here.via, secret = here.secret, sealer = sealer, core_version = here.core_version,
+        version = self:version_of(here.cell),
         last_heard = self.stack.clock(), last_check = 0, unanswered = 0, fast_check = false,
+        asked = {}, tried = {}, taken = 0, sealers = recent.new(MAX_SEALERS, SEALER_TIME, self.stack.clock),
     })
     self:set_downlink(self.here, downlink)
     self:send_waiting()
@@ -938,19 +1042,23 @@ function from_cell.attached.data(self, here, message, signal, distance)
     if type(value) ~= "table" then return end
     -- When our cell sent the last thing we had from it: anything our network sent us after that may need sending
     -- again, if we lose the cell (see `service_back`).
-    self.downlink_since = common.counter_time(sealed_at)
+    self.downlink_since = math.max(self.downlink_since or 0, common.counter_time(sealed_at))
     self:heard_from_cell(here, signal, distance)
     -- Our cell says which downlink channel is ours (after a handover, or when we asked whether it knows us).
     if value.dl ~= nil and value.dl ~= here.dl then self:set_downlink(here, value.dl) end
     local packet = type(value.p) == "string" and codec.decode(value.p)
     if type(packet) == "table" then
         self.received_at = self.stack.clock()
-        self.stack:inject("cell", packet)
+        -- It comes through both our cells, if we use two; and again, if we asked for what we may have missed.
+        if not self.came(value.n) then self.stack:inject("cell", packet) end
+    elseif type(value.pong) == "number" then
+        -- We said when we asked: see how long it took.
+        self:answered(self.stack.clock() - value.pong)
     elseif type(value.sms) == "table" and common.is_id(value.sms.id) and type(value.sms.from) == "string"
         and type(value.sms.text) == "string" then
         -- Say we have it, even if we've seen it before (our last acknowledgement may have been lost).
         local id = value.sms.id
-        self:to_cell(here.cell, { op = "data", sealed = here.sealer:seal({ sms_ack = id }) })
+        self:tell(here, { sms_ack = id })
         if not self.seen_messages:get(id) then
             self.seen_messages:add(id)
             self.on_message(value.sms.from:sub(1, 32), value.sms.text:sub(1, 1000))
@@ -970,9 +1078,12 @@ function from_cell.attached.data(self, here, message, signal, distance)
             end
         end
     end
+    -- On the move, one of our cells being back matters at once, rather than when we next look.
+    if self.here.fading and self:moving() then self:check(self.here) end
 end
 
 function from_cell.attached.handover(self, here, message, signal)
+    if here ~= self.here then return end
     local value = here.sealer:open(message.sealed)
     local target = type(value) == "table" and value.target
     -- Within the network we're on, to a cell which serves it.
@@ -984,21 +1095,36 @@ function from_cell.attached.handover(self, here, message, signal)
     -- Move to the new cell, with the key we share with it, and say we're there. Our address stays the same. The new
     -- cell gives us a downlink channel of its own when it answers.
     self:event("handover", { from = here.cell, to = target })
+    local sealer, now = self:sealer_for(here, target), self.stack.clock()
+    self:left(here, here)
+    -- (Our network has us there only, once we've arrived.)
+    if here.second then self:left(here, here.second) end
+    here.second, here.links_at, here.asking = nil, nil, nil
     here.cell, here.candidate, self.cell, here.dl = target, nil, target, nil
+    here.version, here.sealer, here.unknown, here.reported = self:version_of(target), sealer, nil, nil
     self:update_listening()
     -- Off a cell which only carries messages, we have a route for packets again at once.
     self:update_route()
-    local key = common.cell_key(self.crypto, here.secret, target)
-    here.sealer = common.new_sealer(self.crypto, key, common.UPLINK, common.DOWNLINK, self.epoch)
     -- The new cell may not hear us the first time, so we say so until it answers.
     self:heard_from_cell(here)
-    here.confirming = { tries = 0, last = self.stack.clock() }
+    here.confirming = { tries = 0, last = now }
+    here.probed, here.last_probe = now, now
     self:to_cell(target, { op = "confirm", sealed = here.sealer:seal({ confirm = true }) })
     self.on_change(self)
 end
 
-function from_cell.attached.unknown(_, here)
-    -- The cell says it doesn't know us (or someone says so for it): find out.
+function from_cell.attached.unknown(self, here)
+    -- The cell says it doesn't know us (or someone says so for it): find out. On the move, have another take its place, or
+    -- ask it to take us again, as our network may know us still: it may have had us go elsewhere, and we never heard.
+    local now = self.stack.clock()
+    here.unknown = here.unknown or now
+    if self:moving() and self.here.second then self:check(self.here) end
+    -- (Either may be our first by now.)
+    here = self.here
+    if self.state ~= "attached" or not here.unknown then return end
+    if self:moving() and self:can_resume(here) and not here.fading and not self:asking(here, now) then
+        self:resume(here, here.cell, now)
+    end
     if here.fast_check then return end
     here.fast_check, here.unanswered, here.last_check = true, 0, -math.huge
 end
@@ -1132,15 +1258,17 @@ end
 -- heard its system information. Its signal counts too.
 function Phone:heard_from_cell(here, signal, distance)
     local now = self.stack.clock()
-    here.last_heard, here.unanswered, here.fast_check, here.confirming = now, 0, false, nil
+    here.last_heard, here.unanswered, here.fast_check, here.confirming, here.unknown = now, 0, false, nil, nil
+    here.probed = nil
     local cell = self.cells[here.cell]
-    local entry = cell and cell.networks[here.via]
-    if entry and type(signal) == "number" then
-        entry.heard = now
-        sample(cell, nil, signal, now)
-    end
+    local entry = cell and cell.networks[self.here.via]
     -- And how far away it is, which says where we are between its system information.
     local heard = self.heard[here.cell]
+    if heard then self:notice_movement(heard, distance, now) end
+    if entry and type(signal) == "number" then
+        entry.heard = now
+        self:sample(cell, signal, now)
+    end
     if heard and heard.pos then self:measured(heard, distance, now) end
 end
 
@@ -1330,10 +1458,8 @@ end
 
 -- Send a message, while attached.
 function Phone:send_one(waiting)
-    local here = self.here
     waiting.tries, waiting.sent = waiting.tries + 1, self.stack.clock()
-    local sms = { id = waiting.id, to = waiting.to, text = waiting.text }
-    self:to_cell(here.cell, { op = "data", sealed = here.sealer:seal({ sms = sms, dl = here.dl }) })
+    self:tell_all({ sms = { id = waiting.id, to = waiting.to, text = waiting.text } })
 end
 
 -- Send the messages the network hasn't said it has, again, while attached: all of them once we have service back, or
@@ -1463,30 +1589,69 @@ function Phone:update_route()
     if wanted then self.stack:add_route { network = 0, prefix = 0, interface = "cell", metric = 5, source = "cell" } end
 end
 
-function Phone:uplink(packet)
-    local here = self.here
+-- Send a packet: a new one, or one we held or sent before, with the `number` it had.
+function Phone:uplink(packet, number)
+    local here, now = self.here, self.stack.clock()
+    if not number then
+        number = self.number + 1
+        self.number = number
+    end
     -- With no cell to send it through for now, hold it until there is.
-    if self.state ~= "attached" or here.fading then return self:hold(packet) end
-    -- Saying which channel we listen on, so the cell sends there even if it had stopped (someone sent an attach in
-    -- our name, say).
-    local sealed = here.sealer:seal({ p = codec.encode(packet), dl = here.dl })
-    if sealed then
-        self:to_cell(here.cell, { op = "data", sealed = sealed })
+    if self.state ~= "attached" or here.fading then return self:hold(packet, number) end
+    if self:tell_all({ p = codec.encode(packet), n = number }) then
         -- For the status bar's arrows: only packets count, not what we and our cell say to each other.
-        self.sent_at = self.stack.clock()
+        self.sent_at = now
+    end
+    -- Keep it a while: if it turns out our cell was gone already, it's sent again. That takes a cell and core which pass
+    -- on its number, so it's not taken twice.
+    if self:numbered(here) then
+        local sent = self.sent
+        sent[#sent + 1] = { packet = packet, number = number, at = now }
+        while #sent > MAX_HELD or sent[1] and now - sent[1].at > SENT_TIME do table.remove(sent, 1) end
     end
 end
 
--- Compare our cell with the others, every second.
+--[[ Tell a cell we use something (`link` is what belongs to it: see `from_cell.attaching.accept`), sealed for it. We
+always say which channel we listen on, so the cell sends there even if it had stopped (someone sent an attach in our
+name, say); and, once we've used two cells at once, which the other is, in case our network hasn't heard. Gives whether
+it was sent. ]]
+function Phone:tell(link, value)
+    local here = self.here
+    value.dl = link.dl
+    if here.links_at then
+        local other = here
+        if link == here then other = here.second end
+        value.also, value.links_at, value.first = other and other.cell or false, here.links_at, link == here
+    end
+    local sealed = link.sealer:seal(value)
+    if sealed then self:to_cell(link.cell, { op = "data", sealed = sealed }) end
+    return sealed ~= nil
+end
+
+-- Tell our cell something, and the second, if we use two.
+function Phone:tell_all(value)
+    local here = self.here
+    local sent = self:tell(here, value)
+    return here.second and self:tell(here.second, value) or sent
+end
+
+-- Compare our cell with the others, every second: on the move, more often.
 function Phone:measure()
-    self.timer = self.stack:schedule(MEASURE_INTERVAL, function() self:measure() end)
-    self:forget()
-    self:update_listening()
+    local now = self.stack.clock()
+    local quick = self.state == "attached" and self:moving()
+    self.timer = self.stack:schedule(quick and QUICK_INTERVAL or MEASURE_INTERVAL, function() self:measure() end)
+    -- (Timers come on ticks, so a second's may come a moment early.)
+    local second_over = not quick or now - self.last_measure >= MEASURE_INTERVAL - 0.01
+    if second_over then
+        self.last_measure = now
+        self:forget()
+        self:update_listening()
+    end
     if self.state == "attached" then
         self:update_route()
         self:check(self.here)
     end
-    self:check_time_zone()
+    if second_over then self:check_time_zone() end
 end
 
 --- The time zone our network says, through the cell we're attached to, if it says one and its system information
@@ -1515,39 +1680,222 @@ end
 -- as many as they like.
 function Phone:forget()
     local now = self.stack.clock()
+    local second = self.state == "attached" and self.here.second
+    local function used(id) return id == self.cell or second and id == second.cell end
     for id, cell in pairs(self.heard) do
-        if now - cell.heard > FORGET and id ~= self.cell then self.heard[id] = nil end
+        if now - cell.heard > FORGET and not used(id) then self.heard[id] = nil end
     end
     for id in pairs(self.uplinks) do
-        if not self.heard[id] and not self.cells[id] and id ~= self.cell then self.uplinks[id] = nil end
+        if not self.heard[id] and not self.cells[id] and not used(id) then self.uplinks[id] = nil end
+    end
+end
+
+-- The version a cell speaks, as its system information says: 0 if it doesn't.
+function Phone:version_of(id)
+    local cell = self.cells[id]
+    return cell and cell.version or 0
+end
+
+-- Whether our cell and core pass on the numbers we give packets, so that one which comes twice is only taken once.
+function Phone:numbered(here)
+    return here.via == self.operator.network and (here.core_version or 0) >= common.LINKS_VERSION
+        and here.version >= common.LINKS_VERSION
+end
+
+-- Whether another cell may take us without our attaching again: only on our own network, whose core knows us.
+function Phone:can_resume(here)
+    return here.secret ~= nil and here.via == self.operator.network
+end
+
+-- Whether we may use a second cell now: on the move, unless we were told not to, with cells and a core which can. Not a
+-- relay, as the way its cell's phones go to the core must be one way; nor with a cell which only carries messages.
+function Phone:may_use_two(here)
+    return self.two_links and self:moving() and self:can_resume(here) and self:numbered(here) and not self.relay()
+        and not self:messages_only()
+end
+
+-- When we last heard one of our cells: its system information, or anything it sent us.
+function Phone:link_heard(link)
+    local cell = self.cells[link.cell]
+    local entry = cell and cell.networks[self.here.via]
+    return math.max(link.last_heard, entry and entry.heard or 0)
+end
+
+-- A cell of ours answered when we asked whether it's there, this many seconds later. The next ones get twice as long:
+-- a network which is busy, or far away, takes longer, and isn't gone.
+function Phone:answered(time)
+    if not (time >= 0 and time <= MAX_PATIENCE * 2) then return end
+    self.answer_time = time > self.answer_time and time or self.answer_time + (time - self.answer_time) / 4
+end
+
+function Phone:patience()
+    return math.min(math.max(MIN_PATIENCE, 2 * self.answer_time), MAX_PATIENCE)
+end
+
+-- On the move, ask a cell of ours whether it's there, when we haven't heard it for a moment: every so often, until it's
+-- back. The second also when it hasn't said anything to us for longer, as it may have forgotten us (our first is checked
+-- for that anyway: see `check`).
+function Phone:probe(link, now)
+    local heard = self:link_heard(link)
+    local wanted = now - heard >= PROBE_AFTER - 0.01 or link ~= self.here and now - link.last_heard >= CHECK_INTERVAL
+    if not wanted or now - (link.last_probe or 0) < PROBE_AFTER - 0.01 then return end
+    link.last_probe = now
+    if not link.probed or link.probed <= heard then link.probed = now end
+    -- It says back what we said: when we asked, so we can tell how long it took.
+    self:tell(link, { ping = now })
+end
+
+-- Whether a cell of ours is gone, for now: it's been quiet too long, or is too faint. On the move, it is if it didn't
+-- answer when we asked whether it's there.
+function Phone:gone(link, now)
+    local here, cell = self.here, self.cells[link.cell]
+    local entry = cell and cell.networks[here.via]
+    if not entry or cell.signal < NO_SERVICE then return true end
+    if now - entry.heard > fade(cell) then return true end
+    -- Until we hear it again, it stays gone.
+    if link == here and here.fading and entry.heard < here.fading then return true end
+    if not self:moving() or cell.service == "sms" then return false end
+    local heard, patience = self:link_heard(link), self:patience()
+    return link.probed ~= nil and link.probed >= heard and now - link.probed >= patience - 0.01
+        and now - heard >= PROBE_AFTER + patience - 0.01
+end
+
+--[[ Whether a cell (on a band of this `rank`, with this `signal`) is enough better than another to move to it: up to a
+higher band once it's strong enough, with some to spare; down to a lower one only once the other is too weak to stay on.
+Otherwise (or on the same band), if it's stronger enough. ]]
+local function outdoes(rank, signal, other)
+    local other_rank = band_rank(other)
+    if rank > other_rank and signal >= BAND_THRESHOLD + HYSTERESIS then return true end
+    if rank < other_rank and other.signal >= BAND_THRESHOLD - HYSTERESIS then return false end
+    return signal >= other.signal + HYSTERESIS
+end
+
+-- Keep the sealer of a cell we're leaving, in case we come back to it soon.
+function Phone:left(here, link)
+    here.sealers:add(link.cell, link.sealer)
+end
+
+-- What seals our messages to a cell: always the same while we may still use it, so no two have the same counter.
+function Phone:sealer_for(here, id)
+    if here.cell == id then return here.sealer end
+    if here.second and here.second.cell == id then return here.second.sealer end
+    local sealer = here.sealers:get(id)
+    if not sealer then
+        local key = common.cell_key(self.crypto, here.secret, id)
+        sealer = common.new_sealer(self.crypto, key, common.UPLINK, common.DOWNLINK, self.epoch)
+        here.sealers:add(id, sealer)
+    end
+    return sealer
+end
+
+-- Which cells we use has changed: from now on, whatever we send says so, and our network hears.
+function Phone:links_changed(here)
+    here.links_at = math.max((here.links_at or 0) + 1, common.counter_now(self.epoch))
+    self:update_listening()
+    self:tell_all({})
+end
+
+-- Stop using a second cell.
+function Phone:drop_second(here)
+    self:left(here, here.second)
+    here.second = nil
+    self:links_changed(here)
+end
+
+-- Our second cell is better than our first, or our first is gone: it's our first from now on, and the other way round.
+function Phone:swap(here, now)
+    local second = here.second
+    self:event("handover", { from = here.cell, to = second.cell })
+    -- (If it's gone, we don't go back to it for the signal it had.)
+    if self:gone(here, now) and self.cells[here.cell] then self.cells[here.cell].lost = now end
+    for _, field in ipairs(LINK_FIELDS) do here[field], second[field] = second[field], here[field] end
+    here.candidate, here.reported, self.cell = nil, nil, here.cell
+    self:links_changed(here)
+    self.on_change(self)
+end
+
+-- Look for a second cell to use as well as our own, or for a better one than we have, and ask it to take us too.
+function Phone:seek_second(here, now)
+    if self:asking(here, now) then return end
+    local second = here.second
+    local second_cell = second and self.cells[second.cell]
+    local lost = not second or not second_cell or second.unknown ~= nil or self:gone(second, now)
+    local site = common.site_of(here.cell)
+    local second_apart = second ~= nil and common.site_of(second.cell) ~= site
+    -- Losing one cell often goes with losing others, behind the same hill. So rather one we've heard since.
+    local since = second and lost and self:link_heard(second) or 0
+    local function find(apart, heard_since)
+        return self:best(now, function(choice)
+            local id, cell = choice.id, self.cells[choice.id]
+            local entry = cell and cell.networks[choice.network]
+            if choice.network ~= here.via or id == here.cell or choice.tier == FAILED or choice.sms or here.tried[id]
+                or not entry or now - entry.heard > fade(cell) or choice.signal < NO_SERVICE + RESUME_MARGIN
+                or self:version_of(id) < common.LINKS_VERSION then
+                return false
+            end
+            if second and id == second.cell and not second.unknown then return false end
+            if entry.heard < heard_since or heard_since > 0 and cell.lost and entry.heard <= cell.lost then return false end
+            if apart and common.site_of(id) == site then return false end
+            -- One at another site is worth more than a stronger one at our first's: what hides one often hides both.
+            return lost or (apart and not second_apart) or outdoes(choice.rank, choice.signal, second_cell)
+        end)
+    end
+    local target = find(true, since) or find(true, 0)
+    if not target and (lost or not second_apart) then target = find(false, since) or find(false, 0) end
+    if target then self:resume(here, target.id, now, here.cell) end
+end
+
+-- While we're on the move: see whether our cells are there, which of them is better, and whether we should have another
+-- second cell.
+function Phone:check_links(here, now)
+    if not here.confirming then self:probe(here, now) end
+    if here.second then
+        self:probe(here.second, now)
+        local second = here.second
+        if now - second.last_heard > SECOND_SILENCE then
+            self:drop_second(here)
+        elseif not second.unknown and not self:gone(second, now) then
+            local cell, serving = self.cells[second.cell], self.cells[here.cell]
+            if here.unknown or self:gone(here, now) or outdoes(band_rank(cell), cell.signal, serving) then
+                self:swap(here, now)
+            end
+        end
     end
 end
 
 -- While attached (`here`): see that our cell is still there, and knows us; whether to go home; and whether another cell
 -- is better.
 function Phone:check(here)
-    local now = self.stack.clock()
+    local now, moving = self.stack.clock(), self:moving()
+    local two = self:may_use_two(here)
+    if here.second and not two then self:drop_second(here) end
+    if moving and not self:messages_only() then self:check_links(here, now) end
     local serving = self.cells[here.cell]
     local entry = serving and serving.networks[here.via]
     local quiet = entry and now - entry.heard or math.huge
-    -- A cell we asked to take us which hasn't answered in time: we may try another.
-    if here.resuming and now - here.resuming.since >= RESUME_TIMEOUT then here.resuming = nil end
-    if quiet > fade(serving) or serving.signal < NO_SERVICE then
+    if here.second then quiet = math.min(quiet, now - self:link_heard(here.second)) end
+    if self:gone(here, now) then
         -- Our cell has gone quiet (or faint), as it does behind a hill. It and our network keep us as we were for a while,
         -- so we wait for it to come back, holding our packets, and showing no bars. If another cell of our network will do,
-        -- we resume through that at once, rather than attaching again.
+        -- we resume through that at once, rather than attaching again. (A second cell which wasn't gone would be our first.)
         if not here.fading then
-            here.fading, here.resume_tried = now, {}
+            here.fading, here.tried = now, {}
+            here.lost_since = math.max(self:link_heard(here), here.second and self:link_heard(here.second) or 0)
             self.on_change(self)
         end
-        if here.resuming then return end
+        if self:asking(here, now) then return end
         local target = self:resume_target(here, now)
         if target then return self:resume(here, target.id, now) end
 
         -- Give up on it once it's been quiet too long: soon, if there's another cell to attach through (resuming there
         -- didn't work), and otherwise only after a longer wait, as there's nowhere else to go. One we still hear, but
-        -- too faintly to use, isn't coming back by waiting.
-        local limit = self:best(now, function(choice) return choice.id ~= here.cell end, true) and silence(serving) or GRACE
+        -- too faintly to use, isn't coming back by waiting. On the move, we ask our network's other cells again each time
+        -- we hear them, which is quicker than attaching.
+        local asks = moving and self:can_resume(here)
+        local other = self:best(now, function(choice)
+            return choice.id ~= here.cell and not (asks and choice.network == here.via)
+        end, true)
+        local limit = other and silence(serving) or GRACE
         if quiet > limit or (entry and serving.signal < NO_SERVICE) then
             -- Our cell has gone (or stopped serving our network): attach again through another, keeping our address.
             self:event("lost", { cell = here.cell })
@@ -1562,13 +1910,14 @@ function Phone:check(here)
     elseif here.fading then
         -- It's back, before we gave up on it. A cell we asked to take us may still answer: our network may have moved
         -- us there already, so we'd go.
-        here.fading, here.resume_tried = nil, nil
+        here.fading = nil
         self:service_back(here)
     end
 
     -- A cell we've moved to may not have heard that we arrived: say so again, until it answers.
     local confirming = here.confirming
-    if confirming and now - confirming.last >= 1 then
+    if confirming and now - confirming.last >= (moving and PROBE_AFTER or 1) then
+        if not here.probed or here.probed < self:link_heard(here) then here.probed = now end
         if confirming.tries >= CONFIRM_TRIES then return self:forgotten(here) end
         confirming.tries, confirming.last = confirming.tries + 1, now
         self:to_cell(here.cell, { op = "confirm", sealed = here.sealer:seal({ confirm = true }) })
@@ -1581,8 +1930,7 @@ function Phone:check(here)
     if not confirming and now - here.last_heard >= interval and now - here.last_check >= interval then
         if here.unanswered >= misses then return self:forgotten(here) end
         here.unanswered, here.last_check = here.unanswered + 1, now
-        -- Saying which downlink channel we listen on, in case our cell didn't hear it.
-        self:to_cell(here.cell, { op = "data", sealed = here.sealer:seal({ ping = here.unanswered, dl = here.dl }) })
+        self:tell(here, { ping = now })
     end
 
     self:send_waiting(true)
@@ -1616,30 +1964,33 @@ function Phone:check(here)
 
     -- Handovers stay within the network we're on, to the best cell which is stronger enough than ours. One which didn't
     -- answer an attach lately comes after any other which will do.
-    local serving_rank = band_rank(serving)
+    -- While we may use two cells, one which can be our second becomes that first.
     local target = self:best(now, function(choice)
         if choice.network ~= here.via or choice.id == here.cell then return false end
+        if two and self:version_of(choice.id) >= common.LINKS_VERSION then return false end
+        -- Not back to one which went quiet, unless we've heard it since; nor, on the move, to one we haven't heard just now.
+        local cell = self.cells[choice.id]
+        local heard = cell.networks[choice.network].heard
+        if cell.lost and heard <= cell.lost or moving and now - heard > fade(cell) then return false end
         -- Off a cell which only carries messages, to one which carries everything, once it will do; never the other
         -- way (once ours goes, we attach again, to the best there is).
         if choice.sms ~= serving_sms then return serving_sms end
-        -- Up to a higher band once it's strong enough, with some to spare; down to a lower one only once ours is too
-        -- weak to stay on. Otherwise (or on the same band), to a cell which is stronger enough.
-        if choice.rank > serving_rank and choice.signal >= BAND_THRESHOLD + HYSTERESIS then return true end
-        if choice.rank < serving_rank and serving.signal >= BAND_THRESHOLD - HYSTERESIS then return false end
-        return choice.signal >= serving.signal + HYSTERESIS
+        return outdoes(choice.rank, choice.signal, serving)
     end)
     if target then
+        local trigger = moving and QUICK_TRIGGER or math.max(TIME_TO_TRIGGER, self.cells[target.id].interval or 0)
         if here.candidate ~= target.id then
             here.candidate, here.candidate_since = target.id, now
-        elseif now - here.candidate_since >= math.max(TIME_TO_TRIGGER, self.cells[target.id].interval or 0) and not here.reported then
+        elseif now - here.candidate_since >= trigger - 0.01 and not here.reported then
             here.reported = target.id
-            self:to_cell(here.cell, { op = "data", sealed = here.sealer:seal({ target = target.id }) })
+            self:tell(here, { target = target.id })
             -- If the handover doesn't happen, ask again later.
             self.stack:schedule(TIME_TO_TRIGGER * 2, function() here.reported = nil end)
         end
     else
         here.candidate = nil
     end
+    if two and not here.confirming then self:seek_second(here, now) end
 end
 
 -- Our cell (`here`'s) is there, but doesn't answer as a cell which knows us would: attach again, to it or another,
@@ -1654,48 +2005,98 @@ end
 -- now, well enough that it hears us too, and haven't tried since ours went quiet. Not one which only carries messages,
 -- unless ours did: a handover never goes there either.
 function Phone:resume_target(here, now)
-    if not here.secret or here.via ~= self.operator.network or here.confirming then return nil end
-    local serving = self.cells[here.cell]
+    local moving = self:moving()
+    if not self:can_resume(here) or (here.confirming and not moving) then return nil end
+    local serving, second = self.cells[here.cell], here.second
     local serving_sms = serving ~= nil and serving.service == "sms"
-    return self:best(now, function(choice)
-        local cell = self.cells[choice.id]
-        local entry = cell and cell.networks[choice.network]
-        return choice.network == here.via and choice.id ~= here.cell and choice.tier ~= FAILED
-            and not here.resume_tried[choice.id] and choice.signal >= NO_SERVICE + RESUME_MARGIN
-            and (not choice.sms or serving_sms) and entry ~= nil and now - entry.heard <= fade(cell)
-    end)
+    local function find(since)
+        return self:best(now, function(choice)
+            local cell = self.cells[choice.id]
+            local entry = cell and cell.networks[choice.network]
+            return choice.network == here.via and choice.id ~= here.cell and choice.tier ~= FAILED
+                and not (second and choice.id == second.cell)
+                and not here.tried[choice.id] and choice.signal >= NO_SERVICE + RESUME_MARGIN
+                and (not choice.sms or serving_sms) and entry ~= nil and now - entry.heard <= fade(cell)
+                and entry.heard >= since
+        end)
+    end
+    -- On the move, what hid our cell may have hidden others: so rather one we've heard since, if there is one.
+    return moving and find(here.lost_since or 0) or find(0)
 end
 
---[[ Ask another cell of our network to take us (`target`), while ours is silent: it passes this to our network's core,
-which knows us, and gives the cell the key we share with it, as for a handover. There's no new handshake, and we keep
-our address.
+-- Whether a cell we asked to take us may still answer, before we ask another. On the move, we don't wait as long: its
+-- answer still counts if it comes later.
+function Phone:asking(here, now)
+    local ask = here.asking
+    if not ask then return false end
+    local limit = self:moving() and math.min(math.max(MIN_RESUME, 2 * self.resume_time), RESUME_TIMEOUT) or RESUME_TIMEOUT
+    if now - ask.since < limit - 0.01 then return true end
+    here.asking = nil
+    return false
+end
+
+--[[ Ask a cell of our network to take us (`target`), while ours is silent (or doesn't know us): it passes this to our
+network's core, which knows us, and gives the cell the key we share with it, as for a handover. There's no new
+handshake, and we keep our address. With `keep` (the ID of our own cell), we ask it to take us as well as that one.
 
 It's sealed with that key, which only we and our core can work out, with a counter from the clock: a recording of it is
 no use later.
 ]]
-function Phone:resume(here, target, now)
-    here.resume_tried[target] = true
-    local key = common.cell_key(self.crypto, here.secret, target)
-    local sealer = common.new_sealer(self.crypto, key, common.UPLINK, common.DOWNLINK, self.epoch)
-    local sealed = sealer:seal({ resume = here.cell })
+function Phone:resume(here, target, now, keep)
+    here.tried[target] = true
+    local sealer = self:sealer_for(here, target)
+    local sealed = sealer:seal({ resume = here.cell, keep = keep })
     if not sealed then return end
-    here.resuming = { cell = target, sealer = sealer, since = now }
+    self.asks = (self.asks or 0) + 1
+    local ask = { cell = target, sealer = sealer, since = now, order = self.asks, keep = keep }
+    here.asked[target], here.asking = ask, ask
     -- Its answer comes on its carrier's beacon channel, which we listen on, as we hear our network there.
     self:to_cell(target, { op = "resume", network = self.operator.network, via = here.via, sealed = sealed })
 end
 
--- The cell we asked to resume through takes us: carry on through it.
-function Phone:resumed(here, message, signal, distance)
-    local resuming = here.resuming
-    local value, sealed_at = resuming.sealer:open(message.sealed)
+-- A cell we asked to take us does (`ask` is what we asked): carry on through it, or use it as well as ours.
+function Phone:accepted(here, ask, message, signal, distance)
+    local now = self.stack.clock()
+    if now - ask.since > RESUME_TIMEOUT then return end
+    local value, sealed_at = ask.sealer:open(message.sealed)
     if type(value) ~= "table" or type(value.address) ~= "number" or value.address % 1 ~= 0
         or value.address < 1 or value.address >= 0xFFFFFFFF then
         return
     end
-    self:event("handover", { from = here.cell, to = resuming.cell })
-    self.failed:remove(resuming.cell)
-    here.cell, self.cell, here.sealer, here.dl = resuming.cell, resuming.cell, resuming.sealer, nil
-    here.resuming, here.fading, here.resume_tried, here.candidate, here.reported = nil, nil, nil, nil, nil
+    here.asked[ask.cell], here.tried[ask.cell] = nil, nil
+    if here.asking == ask then here.asking = nil end
+    self.resume_time = now - ask.since
+    -- We may have asked another since, as it took long. Our network goes by what we asked last, so if that one took us
+    -- already, this one no longer counts.
+    if ask.order < here.taken then return end
+    here.taken = ask.order
+    self.failed:remove(ask.cell)
+
+    -- What belongs to the cell, from now on.
+    local link = {
+        cell = ask.cell, sealer = ask.sealer, version = self:version_of(ask.cell),
+        last_heard = now, last_check = now, unanswered = 0, fast_check = false,
+    }
+    if ask.keep and ask.cell ~= here.cell then
+        if here.second then self:left(here, here.second) end
+        here.second = link
+        self:heard_from_cell(link, signal, distance)
+        self:links_changed(here)
+        self:set_downlink(link, value.dl)
+        -- If ours went meanwhile, this is our first at once.
+        return self:check(here)
+    end
+
+    local from, lost_since = here.cell, here.lost_since or here.last_heard
+    self:left(here, here)
+    if here.second then self:left(here, here.second) end
+    if here.fading and from ~= ask.cell and self.cells[from] then self.cells[from].lost = now end
+    for _, field in ipairs(LINK_FIELDS) do here[field] = link[field] end
+    -- (Our network has us at this cell only, now.)
+    here.second, here.links_at = nil, nil
+    self.cell = here.cell
+    here.fading, here.confirming, here.candidate, here.reported, here.lost_since = nil, nil, nil, nil, lost_since
+    if from ~= here.cell then self:event("handover", { from = from, to = here.cell }) end
     if value.address ~= self.address then self:set_address(value.address) end
     self:update_listening()
     -- Off a cell which only carries messages, we have a route for packets again at once.
@@ -1711,10 +2112,19 @@ us meanwhile, which our network kept; send what we held; and have our connection
 than when their timers (which wait twice as long each time they run out) next do.
 
 Our network only sends again what it sent before we asked (as our cell says, from when we sealed the asking). So we ask
-first: the answers to what we held come after, and aren't sent twice. ]]
+first: the answers to what we held come after, and aren't sent twice.
+
+What we sent since we last heard our cell, we send again too, as it may have been gone already. It has the number it had,
+so what did get through isn't taken twice. ]]
 function Phone:service_back(here)
-    if self.downlink_since and here.sealer then
-        self:to_cell(here.cell, { op = "data", sealed = here.sealer:seal({ resync = self.downlink_since, dl = here.dl }) })
+    if self.downlink_since and here.sealer then self:tell(here, { resync = self.downlink_since }) end
+    local sent, since, now = self.sent, here.lost_since, self.stack.clock()
+    self.sent, here.lost_since = {}, nil
+    if since and self:numbered(here) then
+        -- (A moment more, as what we sent just before that may have been lost as well.)
+        for _, item in ipairs(sent) do
+            if item.at >= since - 0.1 and now - item.at <= HOLD_TIME then self:uplink(item.packet, item.number) end
+        end
     end
     self:send_held()
     if self.address then tcp.kick(self.stack, self.address) end
@@ -1722,10 +2132,10 @@ function Phone:service_back(here)
 end
 
 -- Hold a packet we can't send yet, as we've no cell to send it through for now.
-function Phone:hold(packet)
+function Phone:hold(packet, number)
     local held = self.held or {}
     self.held = held
-    held[#held + 1] = { packet = packet, at = self.stack.clock() }
+    held[#held + 1] = { packet = packet, number = number, at = self.stack.clock() }
     if #held > MAX_HELD then table.remove(held, 1) end
 end
 
@@ -1735,13 +2145,14 @@ function Phone:send_held()
     self.held = nil
     if not held then return end
     for _, item in ipairs(held) do
-        if now - item.at <= HOLD_TIME then self:uplink(item.packet) end
+        if now - item.at <= HOLD_TIME then self:uplink(item.packet, item.number) end
     end
 end
 
 --- Describe the phone.
 --
--- @treturn table Its state, cell, address and subscriber; the cells it may use which it hears (`cells`); every cell it
+-- @treturn table Its state, cell, address and subscriber; the second cell it uses at once with its own, if it does, and
+-- whether it may (`second`, `two_links`); the cells it may use which it hears (`cells`); every cell it
 -- has heard lately, of any network, each with the carrier it's on and that carrier's band (`heard`); the networks
 -- around; what has happened lately (`events`); whether it's
 -- roaming; the bands it may use, and the cell it's pinned to, if it was told (`bands`, `pinned`); the network it has
@@ -1761,6 +2172,7 @@ function Phone:info()
         return a.network < b.network
     end)
 
+    local second = self.state == "attached" and self.here.second and self.here.second.cell or nil
     -- Each cell we heard, once for each network it serves.
     local heard, names, networks = {}, {}, {}
     for id, cell in pairs(self.heard) do
@@ -1776,6 +2188,7 @@ function Phone:info()
                     -- Heard lately enough to use.
                     fresh = age <= silence(cell),
                     verified = entry.verified, serving = id == self.cell and name == self.via and self.state == "attached",
+                    second = id == second and name == self.via or nil,
                 }
                 if age <= silence(cell) and not names[name] then
                     names[name] = true
@@ -1824,7 +2237,7 @@ function Phone:info()
         rejected = self.rejected, activation_error = self.activation_error, cells = cells, networks = networks,
         heard = heard, strongest = strongest, events = events, network = self.operator and self.operator.network,
         roaming = self:roaming(), selection = self.selection, partners = partners, equivalent = equivalent,
-        bands = allowed, pinned = self.pinned,
+        bands = allowed, pinned = self.pinned, second = second, two_links = self.two_links,
         messages_only = self.state == "attached" and self:messages_only() or nil,
         -- Our cell has gone quiet for now: we show no bars until it's back, or we're through another.
         fading = self.state == "attached" and self.here.fading ~= nil or nil,

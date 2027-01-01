@@ -293,6 +293,35 @@ describe("The cell program", function()
             return phone
         end
 
+        it("turns using two cells at once off and on", function()
+            local phone = fake_phone()
+            stub(net.cell, "setTwoLinks", function(enabled)
+                phone.calls[#phone.calls + 1] = { "setTwoLinks", enabled }
+                phone.info.two_links = enabled
+                return true
+            end)
+            local function run(args) return capture("/rom/programs/net/cell.lua " .. args) end
+            local two, one = "On the move, the phone uses two cells at once.\n", "The phone uses one cell at a time.\n"
+
+            phone.info.two_links = true
+            expect(run("twolinks")):matches { ok = true, output = two, error = "" }
+            expect(run("twolinks off")):matches { ok = true, output = one, error = "" }
+            expect(run("twolinks")):matches { ok = true, output = one, error = "" }
+            expect(run("status").output):str_match("Only uses one cell at a time\n")
+            expect(run("twolinks on")):matches { ok = true, output = two, error = "" }
+            expect(run("twolinks maybe").output):str_match("^Usages:")
+            expect(phone.calls):same { { "setTwoLinks", false }, { "setTwoLinks", true } }
+
+            -- While it uses two, it says which.
+            phone.info.state, phone.info.cell, phone.info.second = "attached", 12, 13
+            phone.info.cells = { { id = 12, signal = -60 }, { id = 13, signal = -70 }, { id = 14, signal = -80 } }
+            local status = run("status").output
+            expect(status):str_match("Cell:     #12 and #13\n")
+            expect(status):str_match("#12 +%-60 dBm %(in use%)\n")
+            expect(status):str_match("#13 +%-70 dBm %(in use%)\n")
+            expect(status):str_match("#14 +%-80 dBm\n")
+        end)
+
         it("sets the time zone from the network's, or by hand", function()
             local phone = fake_phone()
             local zone = 0

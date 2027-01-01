@@ -481,11 +481,42 @@ the design above:
     it held. The cell asks the core (`replay`) to send again whatever it sent after that (allowing 50 milliseconds for
     the clocks being apart) and before the phone asked (when it sealed `resync`). What came later reached the phone,
     such as the answers to what it held, which would otherwise come twice. The core does this at most once a second,
-    and only for the phone's own cell. It keeps what it sends again, in case the phone loses its cell again first.
-    A packet may still come twice, as one may anyway.
+    and only for a cell the phone uses. It keeps what it sends again, in case the phone loses its cell again first.
+    With version 9 (below), a packet which comes twice is only taken once.
   - **Connections** are told the way is back. Each one sends its first unacknowledged message at once, and starts its
     tries afresh. It waits as long as a round trip takes again, not the half a minute its timer may have grown to
     (it doubles at each try).
+- **On the move** (version 9 of the protocols), a cell may be gone in a moment, and waiting seconds to be sure costs
+  more than asking. A phone knows it's moving from how far away its cells are (which the modem says with each frame):
+  one is 2 blocks nearer or further than it was, in the last 10 seconds. A phone which stands still does all of the above
+  as it says there, and sends nothing more than it did. On the move:
+  - **Checking its own cell.** Every quarter of a second it looks at its cells, going by the last thing it heard from
+    each rather than an average. When it has heard nothing from its own for half a second, it asks whether it's there (a
+    `ping`, which says when it was sent, and the `pong` says so back). Without an answer in twice the time answers take
+    (from a quarter of a second up to two, so a busy or distant network isn't taken for one which is gone), the cell is
+    gone, and the phone resumes through another: first one it has heard since, as what hid its own may hide others, then
+    any. It gives that one 0.4 seconds (or twice the time the last one took), then asks the next. An answer which comes
+    later still counts, unless one asked after it took the phone already, as the core goes by the last. A cell which
+    didn't answer is asked again once it's heard again. So a phone is on another cell about a second after its own is gone,
+    or a moment after it hears one.
+  - **Numbers.** Each packet between a phone and its core has a number (`n`, beside the packet), which counts up from
+    the clock, and each end remembers the last 256 it had. So a packet can be sent again without being taken twice: once
+    it has service again, the phone sends again what it sent since it last heard its cell.
+  - **Two links.** A phone uses a second cell as well as its own, at another computer if it can, as what hides one of a
+    site's cells mostly hides the others. Each packet goes through both, each way, and the numbers tell which came already:
+    losing one cell costs nothing. It asks for the second as it resumes, naming the cell it keeps (`resume` with `keep`),
+    and the core gives the new cell the phone without taking it from the other. From then on, whatever the phone sends says
+    which its other cell is (`also`), since when (`links_at`, by its clock), and which it counts as its own (`first`).
+    Each cell tells the core when that changes (`links`), and the core has any other cell forget the phone. Until the phone
+    has said so, the new cell may not have reached it, so the core keeps the others, and takes the phone from the new one
+    after 3 seconds. The better of the two is the phone's own: moving from one to the other only takes telling the core.
+    A second which is gone is kept for 20 seconds, as it's often back in a moment, but makes way for any other.
+  - It takes twice the packets on the air, and for a phone which keeps moving, a path to trace for each of the two. So it
+    can be turned off: "Two links" under Advanced settings, `cell twolinks off` or `net.cell.setTwoLinks(false)`. It's
+    only used on the phone's own network, as a visited core doesn't know the key a cell is asked with; with a core and
+    cells of this version; between cells which carry packets; and not by a relay, as the relays' paths above need its
+    way to the core to be one. Otherwise, and with older cells, a moving phone uses one cell, and is handed over as above,
+    after half a second instead of two. `cell status` and `cell monitor` (`+`) show the second cell.
 - **Handover's last step** is the phone telling its new cell it has arrived. It repeats that every second until the
   cell acknowledges it, and attaches again after five tries.
 - **What can't be checked can't interrupt.** Until a phone and its cell share a key, a frame which says it's from the

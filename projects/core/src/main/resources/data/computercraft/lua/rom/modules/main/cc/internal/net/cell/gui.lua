@@ -689,12 +689,12 @@ local function time_zone_screen()
 end
 
 local function advanced_screen()
-    local result
+    local result, result_fg
     list_screen {
         hint = { "Enter: change", "Q: back" },
         refresh = NETWORKS_REFRESH,
         title = function() return "Advanced settings" end,
-        note = function() return result end,
+        note = function() return result, result_fg end,
         items = function()
             local info = net.cell.info()
             return {
@@ -707,15 +707,26 @@ local function advanced_screen()
                     id = "power", text = " Transmit power",
                     tail = { { ("%g dBm"):format(power_now(net.cell.transmitPower())), colours.lightGrey } },
                 },
+                -- Whether it may use two cells at once while it moves.
+                { id = "two_links", text = " Two links", tail = { { info.two_links ~= false and "On" or "Off", colours.lightGrey } } },
                 { id = "time_zone", text = " Time zone", tail = { { time_zones.format(time_zone_now()), colours.lightGrey } } },
             }
         end,
         choose = function(item)
-            result = nil
+            result, result_fg = nil, nil
             if item.id == "bands" then
                 bands_screen()
             elseif item.id == "pin" then
                 pin_screen()
+            elseif item.id == "two_links" then
+                local on = net.cell.info().two_links == false
+                local ok, err = net.cell.setTwoLinks(on)
+                if ok then
+                    result = on and "On the move, the phone uses two cells at once." or "The phone uses one cell at a time."
+                else
+                    result, result_fg = tostring(err or "That can't be changed"), c(colours.red)
+                end
+                bar.touch()
             elseif item.id == "time_zone" then
                 time_zone_screen()
             else

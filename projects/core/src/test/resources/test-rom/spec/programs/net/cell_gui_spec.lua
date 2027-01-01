@@ -16,7 +16,7 @@ describe("The cell program's GUI", function()
                 address = "10.64.0.2", heard = {}, events = {},
             },
             messages = {}, networks = {}, sent = {}, read = {}, deleted = {}, chosen = {}, enabled = {}, timers = {},
-            bands = {}, pins = {}, powers = {}, auto_time_zones = {}, time_zones = {}, time_zone = 0,
+            bands = {}, pins = {}, powers = {}, two_links = {}, auto_time_zones = {}, time_zones = {}, time_zone = 0,
             -- A pocket computer's modem, at the phone's default.
             power = { default = 23, device = "pocket computer", kind = "wireless", now = 23, least = -30, most = 23 },
         }
@@ -85,6 +85,12 @@ describe("The cell program's GUI", function()
             phone.powers[#phone.powers + 1] = power or "default"
             if phone.refuse then return nil, phone.refuse end
             phone.power.power = power
+            return true
+        end)
+        stub(net.cell, "setTwoLinks", function(enabled)
+            phone.two_links[#phone.two_links + 1] = enabled
+            if phone.refuse then return nil, phone.refuse end
+            phone.info.two_links = enabled
             return true
         end)
         stub(net.cell, "setAutoTimeZone", function(enabled)
@@ -1598,13 +1604,36 @@ describe("The cell program's GUI", function()
             end)
         end)
 
+        it("turn using two cells at once off and on", function()
+            local phone = fake_phone()
+            phone.info.two_links = true
+            run(phone, {}, function(app)
+                open(app)
+                expect(app.line(7)):str_match("^ Two links +On$")
+                app.key(keys.down, keys.down, keys.down, keys.enter)
+                expect(phone.two_links):same { false }
+                expect(app.line(2)):eq("Advanced settings")
+                expect(app.line(7)):str_match("^ Two links +Off$")
+                expect(app.says("The phone uses one cell at a time.")):eq(true)
+                app.key(keys.enter)
+                expect(phone.two_links):same { false, true }
+                expect(app.line(7)):str_match("^ Two links +On$")
+                expect(app.says("On the move, the phone uses two cells at once.")):eq(true)
+
+                phone.refuse = "Not now"
+                app.key(keys.enter)
+                expect(app.line(7)):str_match("^ Two links +On$")
+                expect(app.says("Not now")):eq(true)
+            end)
+        end)
+
         it("set the time zone automatically, or from a list of the world's once that's turned off", function()
             local phone = fake_phone()
             phone.info.auto_time_zone, phone.info.network_time_zone, phone.time_zone = true, 1, 1
             run(phone, {}, function(app)
                 open(app)
-                expect(app.line(7)):str_match("^ Time zone +UTC%+01:00$")
-                app.key(keys.down, keys.down, keys.down, keys.enter)
+                expect(app.line(8)):str_match("^ Time zone +UTC%+01:00$")
+                app.key(keys.down, keys.down, keys.down, keys.down, keys.enter)
                 expect(app.line(2)):eq("Time zone")
                 -- A pocket computer has room for a shorter name.
                 expect(app.line(4)):str_match("^ Set automatically +On$")
@@ -1657,7 +1686,7 @@ describe("The cell program's GUI", function()
             phone.info.auto_time_zone = true
             run(phone, { width = 39 }, function(app)
                 open(app)
-                app.key(keys.down, keys.down, keys.down, keys.enter)
+                app.key(keys.down, keys.down, keys.down, keys.down, keys.enter)
                 expect(app.line(4)):str_match("^ Set time zone automatically +On$")
                 -- With no time zone from the network, it says the phone keeps its own.
                 expect(app.says("Your network doesn't say its time zone here: the phone keeps the one it has.")):eq(true)

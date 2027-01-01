@@ -66,7 +66,7 @@ describe("Cellular networks with several bands, under stress", function()
             expect(addresses[phone.address]):describe(("%s: phone %d's address"):format(what, i)):eq(nil)
             addresses[phone.address] = i
         end
-        -- No cell keeps a phone which isn't there.
+        -- No cell keeps a phone which isn't there: on the move, it's at two.
         for _, entry in ipairs(setup.towers) do
             for id, tower in pairs(entry.towers or {}) do
                 for phone_id, context in pairs(tower.stopped and {} or tower.phones) do
@@ -74,7 +74,7 @@ describe("Cellular networks with several bands, under stress", function()
                     for _, each in ipairs(phones) do
                         if each.stack.id == phone_id then phone = each end
                     end
-                    if context.active then
+                    if context.active and not (phone and phone.here.second and phone.here.second.cell == id) then
                         expect(phone ~= nil and phone.cell):describe(("%s: cell %s has phone %d"):format(what, common.cell_label(id), phone_id)):eq(id)
                     end
                 end

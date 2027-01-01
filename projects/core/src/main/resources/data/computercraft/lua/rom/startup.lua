@@ -175,7 +175,8 @@ end)
 shell.setCompletionFunction("rom/programs/net/cell.lua", function(shell, index, text, previous)
     if index == 1 then
         return completion.choice(shell, text, previous, {
-            "status", "activate ", "send ", "messages", "networks", "network ", "bands ", "pin ", "power ", "timezone ",
+            "status", "activate ", "send ", "messages", "networks", "network ", "bands ", "pin ", "power ", "twolinks ",
+            "timezone ",
             "on", "off", "monitor", "gui",
             "bar ",
         })
@@ -187,6 +188,8 @@ shell.setCompletionFunction("rom/programs/net/cell.lua", function(shell, index, 
         return completion.choice(shell, text, previous, choices)
     elseif index == 2 and previous[2] == "timezone" then
         return completion.choice(shell, text, previous, { "auto" })
+    elseif index == 2 and previous[2] == "twolinks" then
+        return completion.choice(shell, text, previous, { "on", "off" })
     elseif index == 2 and previous[2] == "bar" then
         local choices = completion.choice(shell, text, previous, { "on", "off" }) or {}
         for _, choice in ipairs(completion.programWithArgs(shell, text, previous, 3) or {}) do

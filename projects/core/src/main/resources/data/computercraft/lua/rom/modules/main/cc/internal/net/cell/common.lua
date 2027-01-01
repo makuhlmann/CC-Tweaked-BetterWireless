@@ -87,11 +87,16 @@ the computer and its core say which of its cells each control message is about. 
 name in system information, signed with the rest of the cell's part. Version 7 lets a network's name have spaces and
 punctuation (see [`is_network`]): older phones don't take such a network for one. Version 8 lets a network say its time
 zone in system information, signed with the rest of that network's part (see [`is_time_zone`]): older phones don't
-believe the system information of a network which says one. Whoever is newer knows
+believe the system information of a network which says one. Version 9 lets a phone use two cells at once, and numbers
+packets so that one which comes twice is only taken once (see [`LINKS_VERSION`]). Whoever is newer knows
 whether it can still talk to the other, so a computer which hears a newer version only notes it: a phone says the
 network is newer than it is while it can't find a cell it can use, and a core logs it.
 ]]
-local VERSION = 8
+local VERSION = 9
+
+--- The first version whose cells and cores let a phone use two cells at once, and pass on packets' numbers. With an
+-- older cell or core, a phone uses one cell, and a packet sent again may come twice.
+local LINKS_VERSION = 9
 
 --- Whether another computer says it speaks a newer version than we do.
 --
@@ -735,6 +740,27 @@ local function counter_now(epoch)
     return math.floor(epoch() * PER_MS)
 end
 
+--[[- Tell packets which come twice: over both of the cells a phone uses at once, or sent again in case the first was
+lost. Each has a number of its own, which counts up from the time the sender started (see [`counter_now`]), so a
+sender which starts again doesn't use one it used before.
+
+@tparam number max How many numbers to remember.
+@treturn function(number:any):boolean Whether a packet came already, given its number. One without a number (from an
+older sender, which doesn't give any), or with something which isn't one, never did.
+]]
+local function new_duplicates(max)
+    local seen, order, slot = {}, {}, 1
+    return function(number)
+        if type(number) ~= "number" or number % 1 ~= 0 or number < 0 or number > 2 ^ 53 then return false end
+        if seen[number] then return true end
+        local oldest = order[slot]
+        if oldest then seen[oldest] = nil end
+        seen[number], order[slot] = true, number
+        slot = slot % max + 1
+        return false
+    end
+end
+
 --- When a message was sealed, from its counter.
 --
 -- @tparam number counter The counter.
@@ -745,6 +771,8 @@ end
 
 return {
     VERSION = VERSION,
+    LINKS_VERSION = LINKS_VERSION,
+    new_duplicates = new_duplicates,
     is_newer = is_newer,
     FRAME = FRAME,
     TUNNEL_PORT = TUNNEL_PORT,

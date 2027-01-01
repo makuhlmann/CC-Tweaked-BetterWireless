@@ -1629,6 +1629,8 @@ cell = {
      - `selection`: `"auto"`, or the only network it has been told to use (see `net.cell.setNetwork`);
      - `bands` and `pinned`: the only bands it may use, by name, and the ID of the only cell, if it was told (see
        `net.cell.setBands` and `net.cell.pinCell`);
+     - `two_links`: whether the phone may use two cells at once while it's on the move (see `net.cell.setTwoLinks`), and
+       `second`: the cell it uses now as well as `cell`, if it does;
      - `auto_time_zone`: whether the phone sets the computer's time zone from its network's (see
        `net.cell.setAutoTimeZone`), and `network_time_zone`: the time zone its network says through the cell it uses,
        in hours ahead of UTC (as [`os.setTimeZone`] takes it), if it says one;
@@ -1643,7 +1645,7 @@ cell = {
        blocks, if it says where it is), `service` (`"sms"` if it only carries messages), `name` (its cell site's
        name, up to 8 characters, if it says one: anyone can say any, so a cell of another network's may be anything),
        `serving` (whether the
-       phone uses it), and `verified`: for cells of the phone's
+       phone uses it), `second` (whether it's the second cell the phone uses, as well as that one), and `verified`: for cells of the phone's
        own network, whether their system information came from the operator (`false` may mean a fake cell), or `nil`
        for other networks;
      - `strongest`: the strongest cell heard lately, of any network, as `heard` has it (the first of those heard lately
@@ -1903,6 +1905,28 @@ cell = {
     ]]
     transmitPower = function()
         return cellular().transmitPower()
+    end,
+
+    --[[- Say whether the phone may use two cells at once while it's on the move, as it does unless it's told not to.
+
+    A phone which moves fast may lose its cell in a moment. With two links, it uses a second cell as well as its own, at
+    another place if it can: each packet goes through both, and its network sends each through both, so losing one costs
+    nothing while it looks for another. Whoever gets a packet twice drops one. This sends everything twice over the air,
+    so it may be turned off on a busy server. With one link, the phone still notices that its cell is gone within a second,
+    and moves to another at once.
+
+    It's only used on the move (the phone knows from how far away its cells are) and on the phone's own network, where
+    its core and cells run a version which can. A computer which runs a cell as well (a relay) never uses two. This is kept,
+    from when the computer starts too.
+
+    `net.cell.info` says whether it's on (`two_links`), and the second cell while there is one (`second`).
+
+    @tparam boolean enabled Whether it may use two. Turned off, it stops using the second at once.
+    @treturn true Once it's set.
+    ]]
+    setTwoLinks = function(enabled)
+        expect(1, enabled, "boolean")
+        return cellular().setTwoLinks(enabled)
     end,
 
     --[[- Say whether the phone sets the computer's time zone (see [`os.setTimeZone`]) from its network's, as it does

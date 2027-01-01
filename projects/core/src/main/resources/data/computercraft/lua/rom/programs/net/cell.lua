@@ -17,6 +17,7 @@ local function usage()
     print(name .. " bands [all|<band>...]")
     print(name .. " pin [<cell> [carrier]|off]")
     print(name .. " power [<dBm>|default]")
+    print(name .. " twolinks [on|off]")
     print(name .. " timezone [auto|<offset>]")
     print(name .. " on|off")
     print(name .. " monitor")
@@ -243,11 +244,13 @@ local function monitor()
                 line(("  and %d more"):format(#heard - cell_lines + 1), colours.lightGrey)
                 break
             end
-            -- Our cell, ours, fakes claiming to be ours, and other networks'.
+            -- Our cell, the second we use as well, ours, fakes claiming to be ours, and other networks'.
             local own = info.network ~= nil and cell.network == info.network
             local mark, fg = " ", colours.lightGrey
             if cell.serving then
                 mark, fg = ">", c(colours.lime)
+            elseif cell.second then
+                mark, fg = "+", c(colours.lime)
             elseif own and cell.verified == false then
                 mark, fg = "!", c(colours.red)
             elseif own then
@@ -412,6 +415,7 @@ elseif command == "status" and #args == 1 then
     if info.selection ~= "auto" then print("Only uses " .. tostring(info.selection)) end
     if info.bands then print("Only uses the bands " .. table.concat(info.bands, ", ")) end
     if info.pinned then print("Pinned to cell #" .. cell_label(info.pinned)) end
+    if info.two_links == false then print("Only uses one cell at a time") end
     if info.subscriber then print(("Number:   %s (%s)"):format(tostring(info.subscriber.number), tostring(info.subscriber.id))) end
     if info.subscriber and info.subscriber.full then print(("          %s from other networks"):format(info.subscriber.full)) end
     if info.address then print("Address:  " .. info.address) end
@@ -430,12 +434,16 @@ elseif command == "status" and #args == 1 then
             tostring(routed.network), routed.kind == "range" and "a range of the network's addresses" or "a network of its own"
         ))
     end
-    if info.cell and info.state == "attached" then print("Cell:     #" .. cell_label(info.cell)) end
+    if info.cell and info.state == "attached" then
+        -- And a second, while it uses two at once.
+        print("Cell:     #" .. cell_label(info.cell) .. (info.second and " and #" .. cell_label(info.second) or ""))
+    end
     if info.rejected then printError(info.rejected) end
     if info.activation_error then printError(info.activation_error) end
     for _, cell in ipairs(info.cells or {}) do
         print(("  Cell #%-5s %4d dBm%s"):format(
-            cell_label(cell.id), math.floor(cell.signal + 0.5), cell.id == info.cell and " (in use)" or ""
+            cell_label(cell.id), math.floor(cell.signal + 0.5),
+            (cell.id == info.cell or cell.id == info.second) and " (in use)" or ""
         ))
     end
     if info.state == "inactive" and #(info.networks or {}) > 0 then
@@ -633,6 +641,14 @@ elseif command == "power" and #args <= 2 then
     end
     if power.least and power.most then
         print(("This %s may send with %g to %g dBm."):format(power.device, power.least, power.most))
+    end
+elseif command == "twolinks" and (#args == 1 or #args == 2 and (args[2] == "on" or args[2] == "off")) then
+    -- Whether the phone may use two cells at once: shown, or set.
+    if args[2] then net.cell.setTwoLinks(args[2] == "on") end
+    if net.cell.info().two_links == false then
+        print("The phone uses one cell at a time.")
+    else
+        print("On the move, the phone uses two cells at once.")
     end
 elseif command == "timezone" and #args <= 2 then
     -- The computer's time zone: set automatically, from the network's, or by hand.

@@ -65,8 +65,9 @@ local cell_wake_queued = false
 local SIM_FILE = "/.net/sim"
 local INBOX_FILE = "/.net/messages"
 -- What the user has chosen: `off` (cell service is turned off), `listen` (without a SIM, it's turned on: the phone
--- listens for cells), `network` (the only network to use), and `manual_time_zone` (the computer keeps its own time
--- zone, rather than setting it from its network's).
+-- listens for cells), `network` (the only network to use), `manual_time_zone` (the computer keeps its own time
+-- zone, rather than setting it from its network's), and `single_link` (the phone uses one cell at a time, even on the
+-- move).
 local PHONE_FILE = "/.net/phone"
 local MAX_INBOX = 100
 -- How many sent messages may wait to be sent while cell service is off: as many as the phone keeps.
@@ -232,6 +233,7 @@ local function new_phone(operator, partners, equivalent)
         sim = sim_key(), operator = operator, partners = partners, equivalent = equivalent,
         selection = type(chosen.network) == "string" and chosen.network or nil,
         bands = phone_bands(chosen.bands), pinned = common.is_id(chosen.pinned) and chosen.pinned or nil,
+        two_links = chosen.single_link ~= true,
         -- The operator says which other networks the phone may use (and which it treats as home): remember them, for
         -- when it starts out of reach of its own.
         on_partners = function(list, equivalent)
@@ -888,6 +890,7 @@ function api.info()
     info.selection = type(chosen.network) == "string" and chosen.network or "auto"
     info.bands, info.pinned = phone_bands(chosen.bands), common.is_id(chosen.pinned) and chosen.pinned or nil
     info.power = read_power(chosen.power)
+    info.two_links = chosen.single_link ~= true
     -- The time zone: set from the network's (`time_zone` from the phone, in minutes), unless told otherwise.
     info.auto_time_zone = chosen.manual_time_zone ~= true
     info.network_time_zone = common.is_time_zone(info.time_zone) and info.time_zone / 60 or nil
@@ -1184,6 +1187,15 @@ function api.setAutoTimeZone(enabled)
         apply_time_zone(phone_instance:network_time_zone())
     end
     os.queueEvent("cell_state", api.info().state)
+    return true
+end
+
+function api.setTwoLinks(enabled)
+    load()
+    local chosen = read_table(PHONE_FILE)
+    chosen.single_link = not enabled or nil
+    write_table(PHONE_FILE, chosen)
+    if phone_instance then phone_instance:set_two_links(enabled) end
     return true
 end
 

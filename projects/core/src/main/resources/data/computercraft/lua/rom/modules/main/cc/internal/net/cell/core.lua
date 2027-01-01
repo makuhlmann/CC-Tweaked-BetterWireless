@@ -16,6 +16,11 @@ sealed tunnel to the phone's cell, and packets from phones come up tunnels into 
 Handover goes through the core, like LTE's S1 handover: the phone's cell asks for it, the core gives the target cell
 the phone's context, the phone moves, and the target cell asks the core to switch the phone's tunnel to it.
 
+A phone on the move may use two cells at once, so losing one costs it nothing: it asks another cell to take it while it
+keeps the one it has (see `Core:resume`). Each packet for it goes to both, and each from it comes from both, with a number
+to tell those which came already. One of the cells is the phone's own, as for any phone (`session.cell`), which is the
+one we say it's at; the others are its `session.links`.
+
 Roaming: a core can carry the phones of another network (a partner) at its own cells. To the phones' own core (their
 home), the core carrying them (the visited one) is one big cell: it passes on their handshakes, which only the home core
 can answer, and their packets go through a tunnel to the home core's gateway, so a roaming phone keeps its address.
@@ -94,6 +99,13 @@ local PENDING = {}
 -- bytes in all, and for how long, in milliseconds. Those sent a little before the last thing it had are sent again too, in case they were
 -- overtaken (in milliseconds). Phones may only ask so often, in seconds.
 local RECENT_PACKETS, RECENT_BYTES, RECENT_TIME, REPLAY_SLACK, REPLAY_INTERVAL = 32, 64 * 1024, 10 * 1000, 50, 1
+
+-- A cell a phone asked to use as well as its own: how long the phone has to say it does, in seconds, as it may not have
+-- heard the cell's answer; and how many it may have at once, meanwhile.
+local LINK_TIME, MAX_LINKS = 3, 3
+
+-- How many of each phone's packets to remember the numbers of, to tell when one comes twice.
+local MAX_NUMBERS = 256
 
 local is_id = common.is_id
 
@@ -298,6 +310,14 @@ function Core:remove_tower(id, send)
     local tower = self.towers[id]
     if tower and (send == nil or tower.send == send) then
         self.towers[id] = nil
+        -- Phones which use another cell as well carry on through that.
+        for _, session in pairs(self.sessions) do
+            if session.links then
+                session.links[id] = nil
+                local other = session.cell == id and next(session.links)
+                if other then session.cell, session.links[other] = other, nil end
+            end
+        end
         self:update_paths()
     end
 end
@@ -305,6 +325,29 @@ end
 function Core:send(tower_id, message)
     local tower = self.towers[tower_id]
     if tower then tower.send(message) end
+end
+
+-- Whether a phone (`session`'s) uses a cell: as its own, or as well as its own.
+local function uses(session, tower_id)
+    return session.cell == tower_id or (session.links ~= nil and session.links[tower_id] ~= nil)
+end
+
+-- Send a phone's cell a control message about it, and any cell it uses as well, as either may be out of its reach. The
+-- message is made for each, as sending one may change it. Phones cope with hearing it twice.
+function Core:tell_cells(session, make)
+    self:send(session.cell, make())
+    for id in pairs(session.links or {}) do self:send(id, make()) end
+end
+
+-- Have a phone's cells forget it, apart from `keep`: each cell it uses as well as its own, and the one it's being handed
+-- over to.
+function Core:release_links(session, keep)
+    local links = session.links or {}
+    session.links = nil
+    if session.handover then links[session.handover], session.handover = true, nil end
+    for id in pairs(links) do
+        if id ~= keep and id ~= session.cell then self:send(id, { op = "release", teid = session.teid }) end
+    end
 end
 
 --[[- A subscriber's own network, if they have one.
@@ -435,9 +478,9 @@ function Core:set_dns(servers, domain)
     -- All of it, every time: what isn't there now isn't kept from before. A message each, as each may wait to be sent.
     for _, session in pairs(self.sessions) do
         if session.teid and session.cell then
-            self:send(session.cell, {
-                op = "dns", teid = session.teid, servers = self.dns or false, domain = self.domain or false,
-            })
+            self:tell_cells(session, function()
+                return { op = "dns", teid = session.teid, servers = self.dns or false, domain = self.domain or false }
+            end)
         end
     end
 end
@@ -483,7 +526,7 @@ function Core:detach(sim)
     if session.teid then
         self.by_teid[session.teid] = nil
         if session.cell then self:send(session.cell, { op = "release", teid = session.teid }) end
-        if session.handover then self:send(session.handover, { op = "release", teid = session.teid }) end
+        self:release_links(session)
     end
     self.by_address[session.address] = nil
     self.sessions[sim] = nil
@@ -496,7 +539,7 @@ end
 function Core:stop()
     for _, tower in pairs(self.towers) do
         for _, session in pairs(self.sessions) do
-            if session.teid and session.cell == tower.id then tower.send({ op = "release", teid = session.teid }) end
+            if session.teid and uses(session, tower.id) then tower.send({ op = "release", teid = session.teid }) end
         end
     end
     for _, visitor in pairs(self.visitors) do self:send(visitor.cell, { op = "release", teid = visitor.teid }) end
@@ -576,6 +619,8 @@ function Core:control(tower_id, message)
         self:sms_ack(tower, message.teid, message.id)
     elseif op == "resume" and is_id(message.phone) and type(message.sealed) == "table" then
         self:resume(tower, message.phone, message.sealed)
+    elseif op == "links" and is_id(message.teid) and type(message.since) == "number" then
+        self:set_links(tower, message.teid, message.also, message.since, message.first)
     elseif op == "replay" and is_id(message.teid) and type(message.since) == "number"
         and type(message.before) == "number" then
         self:replay(tower, message.teid, message.since, message.before)
@@ -700,14 +745,14 @@ end
 
 -- Tell a phone what became of a message it sent.
 function Core:sms_sent(session, id, ok, reason)
-    self:send(session.cell, { op = "sms_sent", teid = session.teid, id = id, ok = ok, error = reason })
+    self:tell_cells(session, function() return { op = "sms_sent", teid = session.teid, id = id, ok = ok, error = reason } end)
 end
 
 -- Messages: kept until the phone they're for is attached, and says it has them.
 function Core:sms(tower, teid, id, to, text)
     local session = self.by_teid[teid]
-    -- Only a phone's own cell speaks for it.
-    if not session or session.cell ~= tower.id then return end
+    -- Only a cell the phone uses speaks for it.
+    if not session or not uses(session, tower.id) then return end
     local sender = self.subscribers[session.sim]
     if not sender or not is_id(id) or type(to) ~= "string" or type(text) ~= "string" then return end
     if #text > 1000 or #to > 32 or #to < 1 then return self:sms_sent(session, id, false, "That message can't be sent") end
@@ -1024,13 +1069,15 @@ function Core:deliver(message, sessions)
         if session and not session.teid then session = nil end
     end
     if session then
-        self:send(session.cell, { op = "sms", teid = session.teid, id = message.id, from = message.from, text = message.text })
+        self:tell_cells(session, function()
+            return { op = "sms", teid = session.teid, id = message.id, from = message.from, text = message.text }
+        end)
     end
 end
 
 function Core:sms_ack(tower, teid, id)
     local session = self.by_teid[teid]
-    local subscriber = session and session.cell == tower.id and self.subscribers[session.sim]
+    local subscriber = session and uses(session, tower.id) and self.subscribers[session.sim]
     if not subscriber then return end
     for i, message in ipairs(self.messages) do
         if message.id == id and message.to == subscriber.number then
@@ -1130,6 +1177,7 @@ function Core:attach_complete(tower, phone, data)
     if session.teid then
         self.by_teid[session.teid] = nil
         if session.cell and session.cell ~= tower.id then self:send(session.cell, { op = "release", teid = session.teid }) end
+        self:release_links(session, tower.id)
     end
     -- Tunnels' IDs are picked at random, and no two phones share one.
     repeat session.teid = math.random(1, 0x7FFFFFFF) until not self.by_teid[session.teid]
@@ -1167,8 +1215,8 @@ function Core:handover(tower, teid, target_id)
         return self:send(tower.id, { op = "handover_go", teid = teid, target = target_id })
     end
     local target = self.towers[target_id]
-    -- Phones don't hand over to another network's cells: they attach again there.
-    if not target or target.partner or target_id == tower.id then return end
+    -- Phones don't hand over to another network's cells: they attach again there. Nor to one they use already.
+    if not target or target.partner or uses(session, target_id) then return end
     if self:refuse(session.phone, target_id) then return end
 
     session.handover = target_id
@@ -1192,8 +1240,9 @@ function Core:path_switch(tower, teid, visited_cell)
     end
     if not session or session.handover ~= tower.id then return end
     local old = session.cell
-    session.cell, session.handover = tower.id, nil
+    session.cell = tower.id
     self:send(old, { op = "release", teid = teid })
+    self:release_links(session)
     self:update_paths()
     self.on_event("handover", session.sim, old, tower.id)
 end
@@ -1203,6 +1252,10 @@ end
 What it sent is sealed with the key it shares with that cell, which only it and we can work out, and with a counter
 from the clock. A recording of an earlier one is refused, so it can't move the phone's packets somewhere it isn't. If we
 don't know the phone (we restarted, say), we say so, and it attaches again.
+
+A phone on the move asks the same way for a second cell, naming one of those it has to `keep`. Then the phone uses this cell
+as well, and the others only forget it once it says which it uses now (see `Core:set_links`): it may never hear this
+cell's answer, and then it still has those. If it doesn't say so soon, this cell forgets it again.
 ]]
 function Core:resume(tower, phone, sealed)
     if tower.partner then return end
@@ -1219,26 +1272,95 @@ function Core:resume(tower, phone, sealed)
     local value, counter = common.new_sealer(self.crypto, key, common.DOWNLINK, common.UPLINK, self.epoch):open(sealed)
     if type(value) ~= "table" or value.resume == nil or counter <= (session.resumed or 0) then return end
     session.resumed = counter
+    local context = { op = "context", phone = phone, teid = session.teid, address = session.address, key = key }
+
+    if is_id(value.keep) and value.keep ~= tower.id and uses(session, value.keep) then
+        if session.cell ~= tower.id then self:add_link(session, tower.id, counter, value.keep) end
+        return self:send(tower.id, context)
+    end
 
     -- As for a handover: the new cell takes the phone, with the key it shares with it, and the old one forgets it.
     local old = session.cell
-    session.cell, session.handover, session.visited_cell = tower.id, nil, nil
-    self:send(tower.id, { op = "context", phone = phone, teid = session.teid, address = session.address, key = key })
+    self:release_links(session, tower.id)
+    session.cell, session.visited_cell, session.links_at = tower.id, nil, counter
+    self:send(tower.id, context)
     if old and old ~= tower.id then self:send(old, { op = "release", teid = session.teid }) end
     self:update_paths()
     self.on_event("handover", session.sim, old, tower.id)
 end
 
+-- Have a phone (`session`'s) use a cell as well as those it has, from when it asked (`since`) until it says otherwise, or
+-- hasn't said it does for a while. It keeps `keep`, whatever else makes way.
+function Core:add_link(session, id, since, keep)
+    local links = session.links or {}
+    session.links = links
+    local count, oldest = 0, nil
+    for other, link in pairs(links) do
+        if other ~= id then
+            count = count + 1
+            if other ~= keep and (not oldest or link.since < links[oldest].since) then oldest = other end
+        end
+    end
+    if count >= MAX_LINKS and oldest then
+        links[oldest] = nil
+        self:send(oldest, { op = "release", teid = session.teid })
+    end
+    local link, teid = { since = since }, session.teid
+    links[id] = link
+    self.stack:schedule(LINK_TIME, function()
+        if link.used or session.teid ~= teid or not session.links or session.links[id] ~= link then return end
+        session.links[id] = nil
+        self:send(id, { op = "release", teid = teid })
+    end)
+end
+
+--[[- A phone says which cells it uses now: the cell it said so through (`tower`), and another (`also`), or no other
+(`false`). Others forget it, unless it has only just asked them to take it.
+
+@tparam table tower The cell it said so through.
+@tparam number teid The phone's tunnel ID.
+@tparam number|boolean also The other cell.
+@tparam number since When this began, by the phone's clock. It may say so through both cells, so what it said before (or
+before it last moved) may come after.
+@tparam boolean first Whether the cell it said so through is the one it counts as its own, rather than `also`.
+]]
+function Core:set_links(tower, teid, also, since, first)
+    local session = self.by_teid[teid]
+    if tower.partner or not session or not uses(session, tower.id) or since <= (session.links_at or 0) then return end
+    session.links_at = since
+    -- (If the other has forgotten the phone, it finds out when it next sends it something.)
+    if not is_id(also) or also == tower.id or not uses(session, also) then also, first = nil, true end
+
+    local old, links = session.cell, session.links or {}
+    local own, other = tower.id, also
+    if not first then own, other = also, tower.id end
+    if old ~= own then links[old] = links[old] or { since = 0 } end
+    links[own] = nil
+    for id, link in pairs(links) do
+        if id == other then
+            link.used = true
+        elseif link.used or id == old then
+            links[id] = nil
+            self:send(id, { op = "release", teid = teid })
+        end
+    end
+    session.cell, session.links = own, next(links) ~= nil and links or nil
+    if old ~= own then
+        self:update_paths()
+        self.on_event("handover", session.sim, old, own)
+    end
+end
+
 --[[- A phone is back after losing its cell for a while: send again what we sent it since `since` (as `os.epoch("utc")`
 gives, from when its cell sealed the last thing it had), as that was probably lost. Only what we sent before `before`
 (when the phone asked): what came after, such as answers to what it held while it had no cell, reached it. Some may
-arrive twice, which the phone's connections cope with.
+arrive twice: each has the number it had before, so the phone can tell (an older one's connections cope with it).
 
 What's sent again is kept as it was, so if the phone loses its cell again before it has it, it can ask again.
 ]]
 function Core:replay(tower, teid, since, before)
     local session = self.by_teid[teid]
-    if not session or session.cell ~= tower.id or not session.recent then return end
+    if not session or not uses(session, tower.id) or not session.recent then return end
     local now = self.stack.clock()
     if session.replayed and now - session.replayed < REPLAY_INTERVAL then return end
     session.replayed = now
@@ -1246,7 +1368,7 @@ function Core:replay(tower, teid, since, before)
     local epoch = self.epoch()
     for _, item in ipairs(session.recent) do
         if item.at >= since - REPLAY_SLACK and item.at < before and epoch - item.at <= RECENT_TIME then
-            self:tunnel_down(session, item.data, true)
+            self:tunnel_down(session, item.data, item.number)
         end
     end
 end
@@ -1258,22 +1380,31 @@ function Core:downlink(packet, next_hop)
     return self:tunnel_down(session, codec.encode(packet))
 end
 
--- Send a phone (`session`'s) a packet (encoded) down the tunnel to its cell. It's kept a while (the last 32, up to 64 KiB,
--- for 10 seconds), in case the phone has lost its cell: it asks for them again once it's back (see `Core:replay`).
--- Unless it's being sent `again`: it's kept already.
-function Core:tunnel_down(session, data, again)
-    local tower = self.towers[session.cell]
-    if not tower then return end
-    if not again then
+-- Send a phone (`session`'s) a packet (encoded) down the tunnel to its cell, and to any it uses as well. It's kept a while
+-- (the last 32, up to 64 KiB, for 10 seconds), in case the phone has lost its cell: it asks for them again once it's back
+-- (see `Core:replay`). Unless it's being sent again, with the `number` it had: it's kept already.
+function Core:tunnel_down(session, data, number)
+    if not self.towers[session.cell] then return end
+    if not number then
+        -- From the clock to begin with, so they're newer than those we gave before we last started.
+        number = (session.number or common.counter_now(self.epoch)) + 1
+        session.number = number
         local recent, at = session.recent or { bytes = 0 }, self.epoch()
         session.recent = recent
-        recent[#recent + 1] = { at = at, data = data }
+        recent[#recent + 1] = { at = at, data = data, number = number }
         recent.bytes = recent.bytes + #data
         while recent[1] and (#recent > RECENT_PACKETS or recent.bytes > RECENT_BYTES or at - recent[1].at > RECENT_TIME) do
             recent.bytes = recent.bytes - #table.remove(recent, 1).data
         end
     end
-    local sealed = tower.sealer:seal({ teid = session.teid, packet = data })
+    self:tunnel_to(session.cell, session, data, number)
+    for id in pairs(session.links or {}) do self:tunnel_to(id, session, data, number) end
+end
+
+-- Send a packet for a phone (`session`'s) down the tunnel to one cell.
+function Core:tunnel_to(id, session, data, number)
+    local tower = self.towers[id]
+    local sealed = tower and tower.sealer:seal({ teid = session.teid, packet = data, n = number })
     if sealed then
         local ok, err = self.stack:udp_send(self.socket, tower.address, tower.port, sealed)
         if not ok then self.stack.log("Core couldn't tunnel a packet to cell #" .. tower.id .. ": " .. tostring(err)) end
@@ -1309,7 +1440,11 @@ function Core:uplink(data, from)
         if visitor and visitor.cell == tower.id then self:roam_uplink(visitor, inner.packet) end
         return
     end
-    local packet = session.cell == tower.id and codec.decode(inner.packet)
+    if not uses(session, tower.id) then return end
+    -- It comes through both cells of a phone which uses two, and again if the phone wasn't sure it got through.
+    session.came = session.came or common.new_duplicates(MAX_NUMBERS)
+    if session.came(inner.n) then return end
+    local packet = codec.decode(inner.packet)
     -- A phone may only send from its own address: or, if it's a router, from the network behind it.
     if type(packet) == "table" and (packet.src == session.address or (session.routed and type(packet.src) == "number"
         and packet.src % 1 == 0 and address.contains(session.routed[1], session.routed[2], packet.src))) then
